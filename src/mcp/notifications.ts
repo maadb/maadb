@@ -79,10 +79,11 @@ export function __resetNotifiers(): void {
 }
 
 /**
- * Does this session's subscription filter match the event? Null filter
- * fields mean "accept any." In single-mode sessions, if the subscription's
- * `project` is null, it implicitly matches the session's activeProject.
- * In multi-mode, null matches any project in the whitelist.
+ * Does this session's subscription filter match the event? Events outside
+ * the session's bound projects never match, and an unbound session matches
+ * nothing. Within that scope, null filter fields mean "accept any": a null
+ * `project` matches the activeProject (single mode) or any whitelisted
+ * project (multi mode).
  */
 function matchesSubscription(state: SessionState, event: ChangeEvent): boolean {
   const sub = state.subscription;
@@ -90,14 +91,17 @@ function matchesSubscription(state: SessionState, event: ChangeEvent): boolean {
 
   if (sub.docTypes !== null && !sub.docTypes.includes(event.docType)) return false;
 
-  if (sub.project !== null) {
-    if (sub.project !== event.project) return false;
-  } else {
-    // Null project: match the session's visible project scope.
-    if (state.mode === 'single' && state.activeProject !== event.project) return false;
-    if (state.mode === 'multi' && !(state.whitelist ?? []).includes(event.project)) return false;
-  }
-  return true;
+  // Never deliver outside the session's bound projects, whatever the filter
+  // says. An unbound session sees nothing.
+  if (!sessionSeesProject(state, event.project)) return false;
+
+  return sub.project === null || sub.project === event.project;
+}
+
+function sessionSeesProject(state: SessionState, project: string): boolean {
+  if (state.mode === 'single') return state.activeProject === project;
+  if (state.mode === 'multi') return (state.whitelist ?? []).includes(project);
+  return false;
 }
 
 /**
