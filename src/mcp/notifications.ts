@@ -141,7 +141,8 @@ export async function notifyWrite(ctx: InstanceCtx, event: ChangeEvent): Promise
  * `byProject` reflects "who would receive an event for project X": single-mode
  * sessions bin under their activeProject; multi-mode sessions without an
  * explicit project filter bin under every whitelisted project; sessions with
- * an explicit filter bin only under that project.
+ * an explicit filter bin only under that project, and only while the session
+ * is still bound to it.
  *
  * `byDocType` uses `*` as the any-type bucket (subscribers that omitted the
  * docTypes filter) so admins can tell at a glance how many "firehose" vs
@@ -187,7 +188,10 @@ export function collectSubscriptions(sessions: InstanceCtx['sessions']): Subscri
 
     const explicitProject = state.subscription.project;
     if (explicitProject !== null) {
-      byProject[explicitProject] = (byProject[explicitProject] ?? 0) + 1;
+      // Fan-out drops events outside the bound scope, so only count them there.
+      if (sessionSeesProject(state, explicitProject)) {
+        byProject[explicitProject] = (byProject[explicitProject] ?? 0) + 1;
+      }
     } else if (state.mode === 'single' && state.activeProject) {
       byProject[state.activeProject] = (byProject[state.activeProject] ?? 0) + 1;
     } else if (state.mode === 'multi' && state.whitelist) {

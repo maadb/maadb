@@ -142,6 +142,13 @@ export function register(server: McpServer, ctx: InstanceCtx): number {
     const sessionId = resolveSessionId(extra);
     let state = ctx.sessions.get(sessionId) ?? ctx.sessions.create(sessionId);
 
+    if (state.cancelled) {
+      const boundProject = state.activeProject ?? state.whitelist?.[0] ?? 'unknown';
+      ctx.sessions.destroy(sessionId, 'transport');
+      return errorResponse([maadError('SESSION_CANCELLED',
+        `Session was cancelled because its bound project "${boundProject}" was removed by an instance reload. Reconnect to continue.`)]);
+    }
+
     // Same binding rules as withEngine: a legacy single-project instance
     // auto-binds; everything else must be bound before it can subscribe.
     if (state.mode === null && ctx.instance.source === 'synthetic') {
