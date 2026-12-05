@@ -136,15 +136,37 @@ export function register(server: McpServer, ctx: InstanceCtx): number {
     description: 'Subscribe the current session to live notifications on durable writes. Optional filters: docTypes (array), project (string). Emits notifications/resources/updated with uri=maad://records/<docId> + extra params. One subscription per session; re-subscribe to replace filter.',
     inputSchema: z.object({
       docTypes: z.array(z.string()).optional().describe('Allowlist of doc types; omit for all types'),
-      project: z.string().optional().describe('Restrict to one project; defaults to session\'s bound scope'),
+      project: z.string().optional().describe('Restrict to one of the session\'s bound projects; defaults to the whole bound scope'),
     }),
   }, async (args, extra) => {
     const sessionId = resolveSessionId(extra);
-    if (!ctx.sessions.get(sessionId)) ctx.sessions.create(sessionId);
-    const state = ctx.sessions.get(sessionId)!;
+    let state = ctx.sessions.get(sessionId) ?? ctx.sessions.create(sessionId);
+
+    if (state.cancelled) {
+      const boundProject = state.activeProject ?? state.whitelist?.[0] ?? 'unknown';
+      ctx.sessions.destroy(sessionId, 'transport');
+      return errorResponse([maadError('SESSION_CANCELLED',
+        `Session was cancelled because its bound project "${boundProject}" was removed by an instance reload. Reconnect to continue.`)]);
+    }
+
+    // Same binding rules as withEngine: a legacy single-project instance
+    // auto-binds; everything else must be bound before it can subscribe.
+    if (state.mode === null && ctx.instance.source === 'synthetic') {
+      const bound = ctx.sessions.bindSingle(sessionId, 'default');
+      if (!bound.ok) return errorResponse(bound.errors);
+      state = bound.value;
+    }
+    if (state.mode === null) {
+      return errorResponse([maadError('SESSION_UNBOUND',
+        'No project bound for this session. Call maad_use_project(s) before maad_subscribe.')]);
+    }
 
     const docTypes = (args.docTypes && args.docTypes.length > 0) ? args.docTypes : null;
     const project = args.project ?? null;
+    if (project !== null && !state.effectiveRoles.has(project)) {
+      return errorResponse([maadError('PROJECT_NOT_WHITELISTED',
+        `Session is not bound to project "${project}".`)]);
+    }
 
     state.subscription = { docTypes, project, createdAt: new Date() };
 

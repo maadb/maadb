@@ -70,7 +70,8 @@ Push notifications over the session's SSE channel, fired on durable writes. Each
 {"name": "maad_subscribe", "arguments": {"docTypes": ["case"], "project": "alpha"}}
 ```
 
-- Optional filters: `docTypes` (omit for all types) and `project` (defaults to the session's bound scope).
+- Bind the session first (`maad_use_project` or `maad_use_projects`). An unbound session gets `SESSION_UNBOUND`.
+- Optional filters: `docTypes` (omit for all types) and `project` (defaults to the session's bound scope). A `project` the session is not bound to gets `PROJECT_NOT_WHITELISTED`, and events from outside the bound projects are never delivered.
 - One subscription per session. Calling `maad_subscribe` again replaces the filter.
 - `maad_unsubscribe` releases it; admins can list active subscriptions with `maad_subscriptions`.
 

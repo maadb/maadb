@@ -28,6 +28,7 @@ import {
   collectSubscriptions,
   type ChangeEvent,
 } from '../../src/mcp/notifications.js';
+import { register as registerInstanceTools } from '../../src/mcp/tools/instance.js';
 
 function makeInstance(projects: string[]): InstanceConfig {
   return {
@@ -280,21 +281,32 @@ describe('0.6.12 — collectSubscriptions inventory aggregation', () => {
     expect(inv.byDocType['journal_entry']).toBe(1);
   });
 
-  it('byProject: explicit filter > single-mode default', () => {
+  it('byProject: explicit filter > multi-mode default', () => {
     const ctx = makeCtx(['alpha', 'beta']);
     // Single-mode on alpha, no explicit filter → should count under alpha
     ctx.sessions.create('sess-default');
     ctx.sessions.bindSingle('sess-default', 'alpha');
     ctx.sessions.get('sess-default')!.subscription = { docTypes: null, project: null, createdAt: new Date() };
 
-    // Single-mode on alpha, EXPLICIT filter for beta → should count under beta
+    // Multi-mode on alpha+beta, EXPLICIT filter for beta → counts under beta only
     ctx.sessions.create('sess-override');
-    ctx.sessions.bindSingle('sess-override', 'alpha');
+    ctx.sessions.bindMulti('sess-override', ['alpha', 'beta']);
     ctx.sessions.get('sess-override')!.subscription = { docTypes: null, project: 'beta', createdAt: new Date() };
 
     const inv = collectSubscriptions(ctx.sessions);
     expect(inv.byProject['alpha']).toBe(1);
     expect(inv.byProject['beta']).toBe(1);
+  });
+
+  it('byProject: an explicit filter outside the binding is not counted', () => {
+    const ctx = makeCtx(['alpha', 'beta']);
+    ctx.sessions.create('sess-out');
+    ctx.sessions.bindSingle('sess-out', 'alpha');
+    ctx.sessions.get('sess-out')!.subscription = { docTypes: null, project: 'beta', createdAt: new Date() };
+
+    const inv = collectSubscriptions(ctx.sessions);
+    expect(inv.totalSubscriptions).toBe(1);
+    expect(inv.byProject['beta']).toBeUndefined();
   });
 
   it('byProject: multi-mode session with null filter bins under every whitelisted project', () => {
@@ -326,5 +338,110 @@ describe('0.6.12 — collectSubscriptions inventory aggregation', () => {
     expect(entry.subscription.project).toBe(null);
     expect(entry.subscription.createdAt).toBe(now.toISOString());
     expect(entry.bindingSource).toBe('client_tool');
+  });
+});
+
+describe('Live notifications — subscriptions stay inside the bound scope', () => {
+  type Handler = (args: Record<string, unknown>, extra: unknown) => Promise<{ content: Array<{ text: string }> }>;
+
+  beforeEach(() => {
+    __resetNotifiers();
+  });
+
+  function subscribeTool(ctx: InstanceCtx): (sessionId: string, args: Record<string, unknown>) => Promise<{ ok: boolean; errors?: Array<{ code: string }> }> {
+    const handlers = new Map<string, Handler>();
+    registerInstanceTools({ registerTool: (name: string, _d: unknown, h: Handler) => { handlers.set(name, h); } } as never, ctx);
+    return async (sessionId, args) => {
+      const res = await handlers.get('maad_subscribe')!(args, { sessionId });
+      return JSON.parse(res.content[0]!.text) as { ok: boolean; errors?: Array<{ code: string }> };
+    };
+  }
+
+  it('an explicit project outside the binding receives nothing', async () => {
+    const ctx = makeCtx(['alpha', 'beta']);
+    ctx.sessions.create('sess-a');
+    ctx.sessions.bindSingle('sess-a', 'alpha');
+    ctx.sessions.get('sess-a')!.subscription = { docTypes: null, project: 'beta', createdAt: new Date() };
+
+    const received: ChangeEvent[] = [];
+    registerNotifier('sess-a', async e => { received.push(e); });
+    await notifyWrite(ctx, makeEvent({ project: 'beta' }));
+    await notifyWrite(ctx, makeEvent({ project: 'alpha' }));
+    expect(received).toEqual([]);
+  });
+
+  it('an unbound session with a subscription receives nothing', async () => {
+    const ctx = makeCtx(['alpha', 'beta']);
+    ctx.sessions.create('sess-unbound');
+    ctx.sessions.get('sess-unbound')!.subscription = { docTypes: null, project: null, createdAt: new Date() };
+
+    const received: ChangeEvent[] = [];
+    registerNotifier('sess-unbound', async e => { received.push(e); });
+    await notifyWrite(ctx, makeEvent({ project: 'alpha' }));
+    await notifyWrite(ctx, makeEvent({ project: 'beta' }));
+    expect(received).toEqual([]);
+  });
+
+  it('maad_subscribe refuses an unbound session', async () => {
+    const ctx = makeCtx(['alpha']);
+    const subscribe = subscribeTool(ctx);
+    const res = await subscribe('sess-new', {});
+    expect(res.ok).toBe(false);
+    expect(res.errors?.[0]?.code).toBe('SESSION_UNBOUND');
+    expect(ctx.sessions.get('sess-new')?.subscription).toBeUndefined();
+  });
+
+  it('maad_subscribe refuses a project the session is not bound to', async () => {
+    const ctx = makeCtx(['alpha', 'beta']);
+    ctx.sessions.create('sess-a');
+    ctx.sessions.bindSingle('sess-a', 'alpha');
+    const subscribe = subscribeTool(ctx);
+    const res = await subscribe('sess-a', { project: 'beta' });
+    expect(res.ok).toBe(false);
+    expect(res.errors?.[0]?.code).toBe('PROJECT_NOT_WHITELISTED');
+    expect(ctx.sessions.get('sess-a')!.subscription).toBeUndefined();
+  });
+
+  it('maad_subscribe accepts a bound project and delivers its events', async () => {
+    const ctx = makeCtx(['alpha', 'beta']);
+    ctx.sessions.create('sess-m');
+    ctx.sessions.bindMulti('sess-m', ['alpha', 'beta']);
+    const subscribe = subscribeTool(ctx);
+    expect((await subscribe('sess-m', { project: 'beta' })).ok).toBe(true);
+
+    const received: ChangeEvent[] = [];
+    registerNotifier('sess-m', async e => { received.push(e); });
+    await notifyWrite(ctx, makeEvent({ project: 'alpha' }));
+    await notifyWrite(ctx, makeEvent({ project: 'beta', docId: 'doc-b' }));
+    expect(received.map(e => e.docId)).toEqual(['doc-b']);
+  });
+
+  it('maad_subscribe auto-binds a legacy single-project instance', async () => {
+    const instance: InstanceConfig = {
+      name: 'test-synthetic',
+      source: 'synthetic',
+      projects: [{ name: 'default', path: '/unused/default', role: 'admin' as const }],
+    };
+    const ctx = { instance, pool: new EnginePool(instance), sessions: new SessionRegistry(instance) } as InstanceCtx;
+    const subscribe = subscribeTool(ctx);
+    expect((await subscribe('sess-legacy', {})).ok).toBe(true);
+    expect(ctx.sessions.get('sess-legacy')!.activeProject).toBe('default');
+  });
+});
+
+describe('Live notifications — cancelled sessions', () => {
+  it('maad_subscribe on a cancelled session returns SESSION_CANCELLED and destroys it', async () => {
+    type Handler = (args: Record<string, unknown>, extra: unknown) => Promise<{ content: Array<{ text: string }> }>;
+    const ctx = makeCtx(['alpha', 'beta']);
+    ctx.sessions.create('sess-c');
+    ctx.sessions.bindSingle('sess-c', 'beta');
+    ctx.sessions.cancelByProject('beta');
+
+    const handlers = new Map<string, Handler>();
+    registerInstanceTools({ registerTool: (name: string, _d: unknown, h: Handler) => { handlers.set(name, h); } } as never, ctx);
+    const res = JSON.parse((await handlers.get('maad_subscribe')!({}, { sessionId: 'sess-c' })).content[0]!.text) as { ok: boolean; errors?: Array<{ code: string }> };
+    expect(res.ok).toBe(false);
+    expect(res.errors?.[0]?.code).toBe('SESSION_CANCELLED');
+    expect(ctx.sessions.get('sess-c')).toBeUndefined();
   });
 });
