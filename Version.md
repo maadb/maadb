@@ -1,10 +1,16 @@
 ---
 enabled: true
-current: 0.25.0
+current: 0.25.1
 dev_flow: formal
 ---
 
 # Version History
+
+## 0.25.1 - 2026-12-06
+
+Security fix. `maad_subscribe` now follows the same binding rules as other engine tools. A session must be bound with `maad_use_project` or `maad_use_projects` before it subscribes, or it gets `SESSION_UNBOUND`. A `project` filter the session is not bound to gets `PROJECT_NOT_WHITELISTED`, and a session cancelled by a reload gets `SESSION_CANCELLED`. Notifications are never delivered for projects outside the session's bound scope, whatever the filter says. Before this fix, a subscription could receive write events from every project on the instance. `maad_subscriptions` counts a project filter only while the session is bound to that project.
+
+Moves the transitive `cross-spawn` to 7.1.2 for GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f. No database schema changes.
 
 ## 0.25.0 - 2026-11-15
 
