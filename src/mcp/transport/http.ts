@@ -192,6 +192,9 @@ function writeJsonError(res: ServerResponse, status: number, code: string, messa
   res.end(JSON.stringify({ ok: false, errors: [{ code, message }] }));
 }
 
+/** How long close() lets responses finish before it drops the connections. */
+const CLOSE_GRACE_MS = 1_000;
+
 function applyResponseHardening(res: ServerResponse, kind: 'json' | 'sse'): void {
   // SDK emits Cache-Control: no-cache (or no-cache, no-transform) on SSE and some JSON paths.
   // We layer in no-store on JSON responses and nosniff on all responses.
@@ -632,12 +635,18 @@ export async function startHttpTransport(opts: HttpTransportOptions): Promise<Ht
     evictInvalidTokenSessions,
     close: async () => {
       clearInterval(idleSweeper);
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      // close() only resolves once every connection has ended, and an idle
+      // client keeps its event stream open, so end the streams before waiting.
+      const closed = new Promise<void>((resolve) => httpServer.close(() => resolve()));
       for (const [sid, entry] of entries) {
         discardEntry(sid, 'shutdown');
         try { await entry.transport.close(); } catch { /* best-effort */ }
       }
       entries.clear();
+      // A client that does not hang up must not hold the process open.
+      const cutoff = setTimeout(() => httpServer.closeAllConnections(), CLOSE_GRACE_MS);
+      await closed;
+      clearTimeout(cutoff);
       // 0.7.5 — UDS cleanup. Best-effort: if a fast SIGKILL beat us here,
       // the next startup's stale-socket unlink will catch it.
       if (opts.socketPath) {

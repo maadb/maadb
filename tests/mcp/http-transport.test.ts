@@ -173,6 +173,39 @@ describe('R1 HTTP transport — lifecycle', () => {
       fetch(`http://127.0.0.1:${started.port}/mcp`, { method: 'POST' })
     ).rejects.toThrow();
   });
+
+  it('close() ends an idle event stream instead of waiting for the client', async () => {
+    const started = await startWithAssignedPort();
+    handle = started.handle;
+
+    const init = await postJson(started.port, INIT_BODY);
+    await init.text();
+    const stream = await fetch(`http://127.0.0.1:${started.port}/mcp`, {
+      headers: { 'Accept': 'text/event-stream', 'mcp-session-id': init.headers.get('mcp-session-id')! },
+    });
+    expect(stream.status).toBe(200);
+
+    const start = Date.now();
+    await handle.close();
+    handle = undefined;
+    expect(Date.now() - start).toBeLessThan(3_000);
+    expect(await stream.text()).toBe('');
+  });
+
+  it('close() drops a client that never finishes its request', async () => {
+    const started = await startWithAssignedPort();
+    handle = started.handle;
+    const req = httpRequest({ port: started.port, host: '127.0.0.1', path: '/mcp', method: 'POST', headers: { 'Content-Length': '100' } });
+    const dropped = new Promise<void>((resolve) => req.once('error', () => resolve()));
+    req.write('{');
+    await new Promise<void>((resolve) => handle!.httpServer.once('request', () => resolve()));
+
+    const start = Date.now();
+    await handle.close();
+    handle = undefined;
+    expect(Date.now() - start).toBeLessThan(3_000);
+    await dropped;
+  });
 });
 
 describe('R1 HTTP transport — response hardening headers', () => {
