@@ -57,6 +57,7 @@ import type { EmbeddingProvider } from './semantic/types.js';
 
 // Domain modules
 import * as indexing from './indexing.js';
+import { recoverInterruptedWrites } from './recovery.js';
 import * as reads from './reads.js';
 import * as composites from './composites.js';
 import * as writes from './writes.js';
@@ -445,7 +446,7 @@ export class MaadEngine {
     // Operation journal — tracks pending writes for crash recovery
     try {
       this.journal = new OperationJournal(backendDir);
-      this.startupRecovery = this._readOnly ? [] : this.journal.reconcile({ retainIndexed: true });
+      this.startupRecovery = this._readOnly ? [] : this.journal.reconcile({ retainUnfinished: true });
     } catch (error) {
       await this.disposeResources();
       return singleErr('BACKEND_ERROR', `Operation journal recovery failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -477,6 +478,14 @@ export class MaadEngine {
       this.journal,
       (op, fn) => this.runExclusive(op, fn),
     );
+    this.initialized = true;
+
+    // Before history recovery, which commits what this repairs.
+    if (!this._readOnly && this.journal.getUnindexed().length > 0) {
+      const repaired = await this.runExclusive('recovery', () => recoverInterruptedWrites(this.ctx()));
+      this.startupRecovery.push(...repaired);
+    }
+
     const recovered = await this.historyRuntime.recover();
     if (recovered) {
       this.startupRecovery.push(
@@ -485,8 +494,6 @@ export class MaadEngine {
           : `history_recovery_completed:${historyConfig.effectiveMode}`,
       );
     }
-
-    this.initialized = true;
 
     // Warm the git-clean cache so the first health() call returns real data
     // instead of null. Best-effort — a failure here falls through to null

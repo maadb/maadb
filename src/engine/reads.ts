@@ -1070,9 +1070,9 @@ function aggregateWithRefChain(
   if (!validation.ok) return validation;
 
   // Aggregate at first hop (which we've validated is a ref field on query.docType).
-  // Pull enough groups that the limit clamp still applies after merge — ask for
-  // a generous page since multiple first-hop groups can collapse to one resolved
-  // key. MAX_AGGREGATE_LIMIT caps the underlying scan at 2000 rows.
+  // The user's limit applies after the merge, so ask for every first-hop group up
+  // to MAX_AGGREGATE_LIMIT. A merge that misses any of them gives wrong counts,
+  // metrics and ranks that look complete, so more than that is an error.
   const firstHop = hops[0]!;
   const remainingHops = hops.slice(1);
   const requestedFinalLimit = query.limit ?? 50;
@@ -1086,6 +1086,12 @@ function aggregateWithRefChain(
   if (query.filters !== undefined) firstHopQuery.filters = query.filters;
 
   const firstHopResult = ctx.backend.aggregate(firstHopQuery);
+  if (firstHopResult.truncated) {
+    return singleErr('AGGREGATE_LIMIT_EXCEEDED',
+      `Cannot give correct groups for groupBy "${query.groupBy}": the matching records point to ${firstHopResult.groupsTotal} different "${firstHop}" values, and at most ${MAX_AGGREGATE_LIMIT} can be combined. Nothing was returned, because the groups would be incomplete. Add filters that match fewer records, for example a shorter date range, and run it once per range. A higher limit does not help.`,
+      undefined,
+      { groupBy: query.groupBy, field: firstHop, distinctValues: firstHopResult.groupsTotal, maxValues: MAX_AGGREGATE_LIMIT });
+  }
 
   // Resolve each first-hop group (target docId) to a final leaf key; merge
   // accumulators across groups that resolve to the same key.
@@ -1159,14 +1165,13 @@ function aggregateWithRefChain(
   const limited = finalGroups.slice(0, requestedFinalLimit);
 
   // Totals come from the first-hop scope, so they do not depend on the merge or
-  // the limit. Past the first-hop cap some groups were never seen, which
-  // `truncated` reports.
+  // the limit.
   const result: AggregateResult = {
     groups: limited,
     total: firstHopResult.total,
     groupsReturned: limited.length,
     groupsTotal: finalGroups.length,
-    truncated: firstHopResult.truncated || finalGroups.length > limited.length,
+    truncated: finalGroups.length > limited.length,
     missing: firstHopResult.missing,
   };
   if (firstHopResult.totalMetric !== undefined) result.totalMetric = firstHopResult.totalMetric;

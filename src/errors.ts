@@ -88,6 +88,9 @@ export type ErrorCode =
   | 'FILTER_EMPTY_ARRAY'
   | 'FILTER_OP_INVALID'
   | 'METRIC_OP_INVALID'
+  // 0.25.2 — a ref-chain aggregate covers more first-hop values than it can
+  // combine, so its groups would be incomplete
+  | 'AGGREGATE_LIMIT_EXCEEDED'
   // 0.7.3 — engine-side flood-control safety floor
   | 'BULK_LIMIT_EXCEEDED'
   // 0.7.10 — confirm contract for destructive tools
