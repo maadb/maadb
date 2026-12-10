@@ -18,8 +18,8 @@ import { markSoftDeleted } from './writes.js';
 type Outcome =
   | { kind: 'repaired' }
   | { kind: 'nothing_to_do' }
-  // Kept in the journal, so the next start tries again.
-  | { kind: 'failed'; reason: string };
+  // Kept in the journal, so the next start tries again, unless it never could.
+  | { kind: 'failed'; reason: string; final?: boolean };
 
 export async function recoverInterruptedWrites(ctx: EngineContext): Promise<string[]> {
   const actions: string[] = [];
@@ -32,6 +32,7 @@ export async function recoverInterruptedWrites(ctx: EngineContext): Promise<stri
     }
     if (outcome.kind === 'failed') {
       actions.push(`Interrupted write not repaired: ${entry.filePath} (doc: ${entry.docId}): ${outcome.reason}. Run reindex to recover.`);
+      if (outcome.final) ctx.journal.complete(entry.id);
     } else if (outcome.kind === 'nothing_to_do') {
       ctx.journal.complete(entry.id);
     } else {
@@ -45,7 +46,7 @@ export async function recoverInterruptedWrites(ctx: EngineContext): Promise<stri
 async function recoverEntry(ctx: EngineContext, entry: JournalEntry): Promise<Outcome> {
   const files = entry.files ?? [entry.filePath];
   if (!files.every(file => isWritePathContainedIn(file, ctx.projectRoot))) {
-    return { kind: 'failed', reason: 'the file is outside the project' };
+    return { kind: 'failed', reason: 'the file is outside the project', final: true };
   }
   return entry.op === 'delete' ? recoverDelete(ctx, entry) : recoverFile(ctx, entry);
 }

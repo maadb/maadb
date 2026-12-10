@@ -480,10 +480,17 @@ export class MaadEngine {
     );
     this.initialized = true;
 
-    // Before history recovery, which commits what this repairs.
-    if (!this._readOnly && this.journal.getUnindexed().length > 0) {
-      const repaired = await this.runExclusive('recovery', () => recoverInterruptedWrites(this.ctx()));
-      this.startupRecovery.push(...repaired);
+    // Before history recovery, which commits what this repairs. An empty index
+    // is left empty: a few repaired rows would hide a lost index from the guard
+    // below, and the rebuild it asks for covers these files too.
+    if (!this._readOnly && this.journal.getUnindexed().length > 0 && this.backend.getStats().totalDocuments > 0) {
+      try {
+        const repaired = await this.runExclusive('recovery', () => recoverInterruptedWrites(this.ctx()));
+        this.startupRecovery.push(...repaired);
+      } catch (error) {
+        await this.disposeResources();
+        return singleErr('BACKEND_ERROR', `Operation journal recovery failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
 
     const recovered = await this.historyRuntime.recover();

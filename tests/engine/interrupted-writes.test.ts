@@ -3,7 +3,7 @@
 //
 // Each case replays the journal and file state such a stop leaves behind.
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -130,6 +130,37 @@ describe('interrupted writes are finished at startup', () => {
     await start();
     expect(await titles()).toEqual(['Old']);
     expect(engine.health().recoveryActions).toContainEqual(expect.stringContaining('outside the project'));
+    await engine.close();
+    await start();
+    expect(engine.health().recoveryActions).toEqual([]);
+  });
+
+  it('still refuses to serve an index that was lost', async () => {
+    writeFileSync(path.join(NOTES, 'note-b.md'), text('note-b', 'Second'));
+    await interrupt('update', 'note-a', NOTE, () => writeFileSync(NOTE, text('note-a', 'New')), 'file_written');
+    for (const file of ['maad.db', 'maad.db-wal', 'maad.db-shm']) rmSync(path.join(ROOT, '_backend', file), { force: true });
+    engine = new MaadEngine();
+    const result = await engine.init(ROOT, { guardEmptyIndex: true });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors[0]!.code).toBe('INDEX_EMPTY');
+    // A rebuild clears it, and the entry with it.
+    await start();
+    expect((await engine.indexAll()).indexed).toBe(2);
+    await engine.close();
+    await start();
+    expect(await titles()).toEqual(['New', 'Second']);
+    await engine.close();
+    expect(openEntries()).toBe(0);
+  });
+
+  it('returns an error when the journal cannot be updated', async () => {
+    await interrupt('update', 'note-a', NOTE, () => writeFileSync(NOTE, text('note-a', 'New')), 'file_written');
+    const advance = vi.spyOn(OperationJournal.prototype, 'advance').mockImplementation(() => { throw new Error('disk full'); });
+    engine = new MaadEngine();
+    const result = await engine.init(ROOT);
+    advance.mockRestore();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors[0]!.message).toContain('disk full');
   });
 
   it('commits the repaired file where writes commit to git', async () => {
