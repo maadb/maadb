@@ -12,10 +12,9 @@ import { successResponse, errorResponse } from '../response.js';
 import { resolveSessionId } from '../../instance/session.js';
 import type { InstanceCtx } from '../ctx.js';
 import { performInstanceReload } from '../instance-reload.js';
-import { roleSatisfies } from '../roles.js';
+import { requireSessionAdmin } from '../admin-check.js';
 import { maadError } from '../../errors.js';
 import { collectSubscriptions } from '../notifications.js';
-import { tokenRoleOn } from '../../auth/scope.js';
 import { registerProject, type RegisterProjectSpec } from '../../instance/register.js';
 
 const ROLE_ENUM = z.enum(['reader', 'writer', 'admin']);
@@ -199,8 +198,7 @@ export function register(server: McpServer, ctx: InstanceCtx): number {
  * an opaque "unknown tool" response.
  *
  * Role gate lives inside the handler (engine-less tools bypass the `withEngine`
- * role check). Requires admin effective role on EVERY project in the session's
- * binding — least privilege, since reload is instance-wide.
+ * role check).
  */
 export function registerReload(server: McpServer, ctx: InstanceCtx): number {
   server.registerTool('maad_instance_reload', {
@@ -208,23 +206,8 @@ export function registerReload(server: McpServer, ctx: InstanceCtx): number {
     inputSchema: z.object({}),
   }, async (_args, extra) => {
     const sessionId = resolveSessionId(extra);
-    const state = ctx.sessions.get(sessionId);
-
-    // Session must be bound before an admin check makes sense.
-    if (!state || state.mode === null) {
-      return errorResponse([maadError('SESSION_UNBOUND',
-        'Session is not bound to any project. Call maad_use_project(s) before maad_instance_reload.')]);
-    }
-    // Admin on EVERY project in the binding. In single mode that's one project;
-    // in multi mode it's the whole whitelist. Prevents an operator who only
-    // has admin on one subproject from reloading the whole instance and
-    // affecting other tenants.
-    for (const [projectName, role] of state.effectiveRoles) {
-      if (!roleSatisfies(role, 'admin')) {
-        return errorResponse([maadError('INSUFFICIENT_ROLE',
-          `maad_instance_reload requires admin on every project in the session binding; session has "${role}" on "${projectName}".`)]);
-      }
-    }
+    const denied = requireSessionAdmin(ctx, sessionId, 'maad_instance_reload', { wholeInstance: true });
+    if (denied) return denied;
 
     // Keep the caller alive long enough to carry this response if its bearer
     // was revoked on disk. Its next request is still rejected by auth, and a
@@ -257,23 +240,9 @@ export function registerReload(server: McpServer, ctx: InstanceCtx): number {
     }),
   }, async (args, extra) => {
     const sessionId = resolveSessionId(extra);
-    const state = ctx.sessions.get(sessionId);
-    if (!state || state.mode === null) {
-      return errorResponse([maadError('SESSION_UNBOUND',
-        'Session is not bound to any project. Call maad_use_project(s) before maad_register_project.')]);
-    }
-    for (const [projectName, role] of state.effectiveRoles) {
-      if (!roleSatisfies(role, 'admin')) {
-        return errorResponse([maadError('INSUFFICIENT_ROLE',
-          `maad_register_project requires admin on every project in the session binding; session has "${role}" on "${projectName}".`)]);
-      }
-    }
-    // A new project is outside every named grant, so only a token that
-    // already reaches all projects as admin may create one.
-    if (state.token !== undefined && tokenRoleOn(state.token, '*') !== 'admin') {
-      return errorResponse([maadError('INSUFFICIENT_ROLE',
-        'maad_register_project requires a token with an admin "*" project grant.')]);
-    }
+    // A new project is outside every named grant.
+    const denied = requireSessionAdmin(ctx, sessionId, 'maad_register_project', { wholeInstance: true });
+    if (denied) return denied;
     if (ctx.instance.source !== 'file' || !ctx.instance.configPath) {
       return errorResponse([maadError('INSTANCE_RELOAD_SYNTHETIC',
         'Synthetic (legacy --project) instances have no instance.yaml. Start the server with --instance <path> to register projects.')]);
@@ -318,19 +287,8 @@ export function registerReload(server: McpServer, ctx: InstanceCtx): number {
     inputSchema: z.object({}),
   }, async (_args, extra) => {
     const sessionId = resolveSessionId(extra);
-    const callerState = ctx.sessions.get(sessionId);
-    if (!callerState || callerState.mode === null) {
-      return errorResponse([maadError('SESSION_UNBOUND',
-        'Session is not bound to any project. Call maad_use_project(s) before maad_subscriptions.')]);
-    }
-    // Admin on EVERY project in the binding — same model as maad_instance_reload.
-    // The tool leaks instance-wide state, so require admin across the caller's full scope.
-    for (const [projectName, role] of callerState.effectiveRoles) {
-      if (!roleSatisfies(role, 'admin')) {
-        return errorResponse([maadError('INSUFFICIENT_ROLE',
-          `maad_subscriptions requires admin on every project in the session binding; session has "${role}" on "${projectName}".`)]);
-      }
-    }
+    const denied = requireSessionAdmin(ctx, sessionId, 'maad_subscriptions', { wholeInstance: true });
+    if (denied) return denied;
 
     const inventory = collectSubscriptions(ctx.sessions);
     return successResponse(inventory, 'maad_subscriptions');

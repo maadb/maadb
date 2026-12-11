@@ -1,10 +1,20 @@
 ---
 enabled: true
-current: 0.25.1
+current: 0.25.2
 dev_flow: formal
 ---
 
 # Version History
+
+## 0.25.2 - 2026-12-11
+
+Correctness and reliability fixes, with stricter checks on administrative tools.
+
+`maad_join` and ref-chain `maad_aggregate` no longer read fields from deleted records: a join returns the ref with no fields, and a chain counts the record as unresolved. A ref chain over more than 2,000 first-hop values returned wrong groups that looked complete; it now fails with `AGGREGATE_LIMIT_EXCEEDED` and says how to narrow the query. Plain `groupBy` is unchanged.
+
+A record over `MAAD_MAX_DOC_BYTES` is refused before anything is written to disk. A write interrupted between the file and the index is finished on the next start, and in `audit` mode committed. Over HTTP, shutdown no longer waits on idle client streams, so the server exits within about a second once running calls finish.
+
+Declares `zod` as a direct dependency and updates `simple-git` to 4.1.0. No database schema changes.
 
 ## 0.25.1 - 2026-12-06
 
