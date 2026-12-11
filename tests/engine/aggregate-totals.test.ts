@@ -437,14 +437,20 @@ describe('aggregate totals — metric op', () => {
 });
 
 describe('aggregate totals — first-hop cap', () => {
-  it('reports truncation when the first hop was cut, even if merged groups fit', () => {
+  const METRICS = [undefined, 'count', 'sum', 'avg', 'min', 'max'] as const;
+
+  it.each(METRICS)('refuses instead of returning incomplete groups (metric %s)', op => {
     const { backend } = engine as unknown as { backend: { aggregate(q: unknown): Record<string, unknown> } };
     const real = backend.aggregate.bind(backend);
     const spy = vi.spyOn(backend, 'aggregate').mockImplementationOnce(q => ({ ...real(q), truncated: true, groupsTotal: 2500 }));
     try {
-      const value = run({ groupBy: 'client_ref->status' });
-      expect(value.truncated).toBe(true);
-      expect(value.groupsReturned).toBe(value.groupsTotal);
+      const result = engine.aggregate({ docType: TIME_ENTRY, groupBy: 'client_ref->status', ...(op ? { metric: { field: 'hours', op } } : {}) });
+      expect(result.ok).toBe(false);
+      if (result.ok) return;
+      expect(result.errors[0]!.code).toBe('AGGREGATE_LIMIT_EXCEEDED');
+      expect(result.errors[0]!.message).toContain('2500 different "client_ref" values');
+      expect(result.errors[0]!.message).toContain('Add filters');
+      expect(result.errors[0]!.details).toMatchObject({ field: 'client_ref', distinctValues: 2500, maxValues: 2000 });
     } finally {
       spy.mockRestore();
     }

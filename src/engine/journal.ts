@@ -374,6 +374,11 @@ export class OperationJournal {
     return [...this.entries.values()].filter(e => e.status === 'indexed');
   }
 
+  /** Writes that stopped before the index held them. */
+  getUnindexed(): JournalEntry[] {
+    return [...this.entries.values()].filter(e => e.status === 'pending' || e.status === 'file_written');
+  }
+
   countIndexedPending(): number {
     return this.indexed;
   }
@@ -396,9 +401,10 @@ export class OperationJournal {
 
   /**
    * Reconcile incomplete operations on startup.
-   * Returns a list of recovery actions taken.
+   * Returns a list of recovery actions taken. `retainUnfinished` keeps every
+   * entry for the engine to finish; without it they are all cleared.
    */
-  reconcile(opts: { retainIndexed?: boolean } = {}): string[] {
+  reconcile(opts: { retainUnfinished?: boolean } = {}): string[] {
     const actions: string[] = [];
     const pending = this.getPending();
 
@@ -414,19 +420,19 @@ export class OperationJournal {
           }
         }
       } else if (entry.status === 'file_written') {
-        // File written but not indexed — mark for reindex
-        actions.push(`File written but not indexed: ${entry.filePath} (doc: ${entry.docId}). Run reindex to recover.`);
+        // Engine startup repairs these and reports the result itself.
+        if (!opts.retainUnfinished) actions.push(`File written but not indexed: ${entry.filePath} (doc: ${entry.docId}). Run reindex to recover.`);
       } else if (entry.status === 'indexed') {
         // Indexed but git commit failed — non-critical, just note it
         actions.push(`Indexed write pending history recovery: ${entry.filePath} (doc: ${entry.docId}).`);
       }
     }
 
-    // Legacy callers clear all entries. Engine startup retains indexed
-    // evidence so the history controller can finish the configured boundary.
+    // Legacy callers clear all entries. Engine startup keeps them: unindexed
+    // writes are repaired, and indexed ones finish their history boundary.
     if (pending.length > 0) {
       this.completeMany([...this.entries.values()]
-        .filter(entry => !opts.retainIndexed || entry.status !== 'indexed')
+        .filter(entry => !opts.retainUnfinished || entry.status === 'committed')
         .map(entry => entry.id));
     }
 

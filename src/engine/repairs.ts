@@ -50,7 +50,7 @@ import type { CommitOutcome } from '../git/index.js';
 import { readFrontmatter } from './helpers.js';
 import { generateDocument, extractBody } from '../writer/index.js';
 import { atomicWrite } from './journal.js';
-import { indexFile } from './indexing.js';
+import { checkDocSize, indexFile } from './indexing.js';
 import { resolveFilters } from './reads.js';
 import { readFile } from 'node:fs/promises';
 import { isWritePathContainedIn } from './pathguard.js';
@@ -462,6 +462,8 @@ async function writeRepairedRecord(
     return { ok: false, code: 'FILE_READ_ERROR', message: `cannot read ${absPath}: ${e instanceof Error ? e.message : String(e)}` };
   }
   const markdown = generateDocument(newFrontmatter, targetSchema, rawBody.length > 0 ? rawBody : undefined);
+  const size = checkDocSize(absPath, markdown);
+  if (!size.ok) return { ok: false, code: 'DOC_TOO_LARGE', message: size.errors[0]!.message };
   const journalId = ctx.journal.begin('update', doc.docId as string, absPath);
   try {
     await atomicWrite(absPath, markdown);

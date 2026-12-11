@@ -24,7 +24,7 @@ import { gitCommit } from './context.js';
 import type { CreateResult, UpdateResult, DeleteResult, BulkCreateInput, BulkUpdateInput, BulkResult, BulkVerification, BulkDeleteResult, PurgeSoftDeletedResult, CommitFailureDetail } from './types.js';
 import type { CommitOutcome } from '../git/index.js';
 import type { ValidationWarning } from '../types.js';
-import { indexFile } from './indexing.js';
+import { checkDocSize, indexFile } from './indexing.js';
 import { generateDocId, readFrontmatter, toCanonicalRelPath } from './helpers.js';
 import { atomicCreate, atomicWrite } from './journal.js';
 import { checkDocIdSafe } from './docid-safe.js';
@@ -123,6 +123,9 @@ export function prepareCreateDocument(
       details: { ...e.details, docId: id, filePath: fp, fileWritten: false },
     })));
   }
+
+  const size = checkDocSize(fp, markdown);
+  if (!size.ok) return size;
 
   return ok({ id, dt, fields, markdown, fp, dirPath, validation });
 }
@@ -332,6 +335,9 @@ export async function updateDocument(
     });
   }
 
+  const size = checkDocSize(absPath, markdown);
+  if (!size.ok) return size;
+
   // Durable write: journal → atomic write → index → git → complete
   const journalId = ctx.journal.begin('update', id as string, absPath);
 
@@ -385,6 +391,22 @@ export async function updateDocument(
     result.commitFailure = { code: commitOutcome.code, message: commitOutcome.message, action: 'update' };
   }
   return ok(result);
+}
+
+/** Points a live row at its renamed file and marks it deleted. */
+export function markSoftDeleted(ctx: EngineContext, doc: DocumentRecord, deletedPath: string): void {
+  ctx.backend.putDocument({
+    ...doc,
+    filePath: toFilePath(toCanonicalRelPath(ctx.projectRoot, deletedPath)),
+    deleted: true,
+    indexedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  });
+  // 0.8.0 — soft delete only flips deleted=1; clear the per-block semantic
+  // index too so the doc's blocks stop consuming the search candidate pool and
+  // the worker stops embedding dead blocks. A later restore + reindex rebuilds
+  // them. (Hard delete handles this via removeDocument.)
+  ctx.backend.semantic()?.deleteDoc(doc.docId as string);
 }
 
 export async function deleteDocument(
@@ -442,19 +464,7 @@ export async function deleteDocument(
       return singleErr('DELETE_ERROR', `Failed to rename file: ${absPath}`);
     }
 
-    const updatedDoc: DocumentRecord = {
-      ...doc,
-      filePath: toFilePath(toCanonicalRelPath(ctx.projectRoot, deletedPath)),
-      deleted: true,
-      indexedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    ctx.backend.putDocument(updatedDoc);
-    // 0.8.0 — soft delete only flips deleted=1; clear the per-block semantic
-    // index too so the doc's blocks stop consuming the search candidate pool and
-    // the worker stops embedding dead blocks. A later restore + reindex rebuilds
-    // them. (Hard delete handles this via removeDocument.)
-    ctx.backend.semantic()?.deleteDoc(id as string);
+    markSoftDeleted(ctx, doc, deletedPath);
   }
 
   ctx.journal.advance(journalId, 'file_written');
@@ -682,6 +692,11 @@ export async function bulkCreate(
     const preflight = parseDocumentFromContent(markdown, toFilePath(fp), ctx.registry.subtypeMap);
     if (!preflight.ok) {
       failed.push({ index: i, docId: id, error: preflight.errors.map(e => e.message).join('; ') });
+      continue;
+    }
+    const size = checkDocSize(fp, markdown);
+    if (!size.ok) {
+      failed.push({ index: i, docId: id, error: size.errors.map(e => `${e.code}: ${e.message}`).join('; ') });
       continue;
     }
 

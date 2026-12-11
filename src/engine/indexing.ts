@@ -360,6 +360,17 @@ function maxDocAnnotations(): number {
   return n; // 0 = disabled
 }
 
+/** Refuses content the indexer would skip as too large, before it reaches disk. */
+export function checkDocSize(absPath: string, content: string): Result<void> {
+  const capBytes = maxDocBytes();
+  const sizeBytes = Buffer.byteLength(content, 'utf-8');
+  if (capBytes === 0 || sizeBytes <= capBytes) return ok(undefined);
+  return singleErr('DOC_TOO_LARGE',
+    `Document ${absPath} would be ${sizeBytes} bytes, over the ${capBytes}-byte read cap (MAAD_MAX_DOC_BYTES). Nothing was written; split the document or raise the cap with matching heap headroom.`,
+    undefined,
+    { sizeBytes, capBytes, filePath: absPath, fileWritten: false });
+}
+
 export async function indexFile(
   ctx: EngineContext,
   absolutePath: FilePath,

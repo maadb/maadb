@@ -540,8 +540,12 @@ export class SqliteBackend implements MaadBackend {
 
     const idPlaceholders = docIds.map(() => '?').join(', ');
     const namePlaceholders = fieldNames.map(() => '?').join(', ');
-    const sql = `SELECT doc_id, field_name, field_value FROM field_index
-      WHERE doc_id IN (${idPlaceholders}) AND field_name IN (${namePlaceholders})`;
+    // A soft-deleted record keeps its field rows, so leave it out here: a ref to
+    // it then reads like any other ref with no target. EXISTS, because a JOIN
+    // lets the planner start from every live document instead of these ids.
+    const sql = `SELECT fi.doc_id, fi.field_name, fi.field_value FROM field_index fi
+      WHERE fi.doc_id IN (${idPlaceholders}) AND fi.field_name IN (${namePlaceholders})
+        AND EXISTS (SELECT 1 FROM documents d WHERE d.doc_id = fi.doc_id AND d.deleted = 0)`;
 
     const rows = this.db.prepare(sql).all(
       ...docIds.map(id => id as string),
