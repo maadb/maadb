@@ -11,6 +11,8 @@ import { notifyWrite } from '../notifications.js';
 import { isDryRun, dryRunResponse, auditToolCall } from '../guardrails.js';
 import type { InstanceCtx } from '../ctx.js';
 import { withEngine } from '../with-session.js';
+import { reachesWholeInstance } from '../admin-check.js';
+import { resolveSessionId } from '../../instance/session.js';
 import { getTransportSnapshot, isInitialized as telemetryInitialized } from '../transport/telemetry.js';
 import { getMemoryPressureSnapshot } from '../memory-pressure.js';
 import { getHeavyOpGuard } from '../heavy-ops.js';
@@ -105,7 +107,11 @@ export function register(server: McpServer, ctx: InstanceCtx): number {
     // 0.6.12 — subscribed-session counter for cheap observability. Admins
     // grep `subscribed > 0` to confirm push-based delivery is in use at all;
     // full inventory is the admin-only maad_subscriptions tool.
-    const subscribedCount = ctx.sessions.snapshot().filter(s => s.subscription !== undefined).length;
+    const caller = ctx.sessions.peek(resolveSessionId(extra));
+    const whole = caller === undefined || reachesWholeInstance(caller);
+    const visible = (name: string): boolean => whole || caller.effectiveRoles.has(name);
+    const sessions = ctx.sessions.snapshot().filter(s => whole || [...s.effectiveRoles.keys()].some(visible));
+    const subscribedCount = sessions.filter(s => s.subscription !== undefined).length;
 
     // 0.7.0 — byProject + byIdentity aggregates (spec v2 fix #4: byProject
     // replaces the ambiguous flat byRole because multi-project sessions
@@ -115,8 +121,9 @@ export function register(server: McpServer, ctx: InstanceCtx): number {
     // agent_id; sessions with no token bucket under 'anonymous'.
     const byProject: Record<string, Record<string, number>> = {};
     const byIdentity: Record<string, number> = {};
-    for (const state of ctx.sessions.snapshot()) {
+    for (const state of sessions) {
       for (const [projectName, role] of state.effectiveRoles) {
+        if (!visible(projectName)) continue;
         const bucket = byProject[projectName] ?? (byProject[projectName] = {});
         bucket[role] = (bucket[role] ?? 0) + 1;
       }
@@ -131,8 +138,8 @@ export function register(server: McpServer, ctx: InstanceCtx): number {
     const instanceBlock = {
       name: ctx.instance.name,
       source: ctx.instance.source,
-      configPath: ctx.instance.configPath ?? null,
-      projectCount: ctx.instance.projects.length,
+      configPath: whole ? ctx.instance.configPath ?? null : null,
+      projectCount: ctx.instance.projects.filter(p => visible(p.name)).length,
       lastReloadAt: reloadStats.lastReloadAt ? reloadStats.lastReloadAt.toISOString() : null,
       reloadsAttempted: reloadStats.reloadsAttempted,
       reloadsSucceeded: reloadStats.reloadsSucceeded,

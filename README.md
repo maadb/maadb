@@ -463,9 +463,10 @@ The vector store is `sqlite-vec` (in the same SQLite file); the lexical leg is F
 
 ## Current state
 
-**Current:** v0.25.1 — live subscriptions stay inside the session's bound projects. Requires Node.js 24.22.1 or later and Git 2.25 or later.
+**Current:** v0.25.2 — correctness, startup recovery and shutdown fixes. Requires Node.js 24.22.1 or later and Git 2.25 or later.
 
 Recent shipped scope:
+- **0.25.2** — Deleted records left out of joins, incomplete ref-chain totals refused, interrupted writes finished on start, clean HTTP shutdown
 - **0.25.1** — `maad_subscribe` follows session binding, `cross-spawn` 7.1.2
 - **0.25.0** — Negative amounts on write, updates re-check only the amounts they change
 - **0.24.0** — Negative and decimal-comma amounts read correctly, `unparsedValues` on numeric filters
@@ -505,7 +506,7 @@ MIT — see [LICENSE](LICENSE).
 ## Dependency audit
 
 <!-- dependency-audit:start -->
-Last audit: 2026-12-06, release 0.25.1 (`npm audit` on the release lockfile).
+Last audit: 2026-12-11, release 0.25.2 (`npm audit` on the release lockfile).
 
 | Package | Version | Purpose | Result |
 |---|---|---|---|
@@ -514,10 +515,11 @@ Last audit: 2026-12-06, release 0.25.1 (`npm audit` on the release lockfile).
 | `gray-matter` | 4.0.3 | Frontmatter splitting (YAML engine only) | no known advisories |
 | `js-yaml` | 4.3.2 | YAML parsing (core schema) | no known advisories |
 | `pino` | 10.4.0 | Structured logging | no known advisories |
-| `simple-git` | 4.0.2 | Git history and audit commits | no known advisories |
+| `simple-git` | 4.1.0 | Git history and audit commits | no known advisories |
 | `sqlite-vec` (optional) | 0.1.9 | Vector search for semantic retrieval | no known advisories |
+| `zod` | 4.6.7 | MCP tool input schemas | no known advisories |
 
 Full tree: 262 packages (161 production, including optional; 101 development). `npm audit`: 0 vulnerabilities in production dependencies, 0 in the full tree.
 
-gray-matter's own js-yaml 3 dependency is replaced with the js-yaml 4 version above through an npm `overrides` entry. zod 4.6.7 arrives through `@modelcontextprotocol/sdk`; 0.18.6 updated it, with body-parser 2.4.0, fast-uri 3.1.9 and ip-address 10.7.4, to clear advisories published after 0.18.5. 0.20.0 moves the transitive `@hono/node-server` to 2.1.5 for GHSA-rmxm-3fg6-px4f. 0.23.0 moves the transitive `hono` to 4.13.16 and `@hono/node-server` to 2.1.6 for advisories published after 0.22.0 (GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-3gg2-335m-rxc6, GHSA-46wx-v44x-9hh2, GHSA-4h7h-rv7c-7m2v, GHSA-qv5m-9pm6-hqp3, GHSA-jpvv-r467-5p4w). 0.25.1 moves the transitive `cross-spawn` to 7.1.2 for GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f.
+gray-matter's own js-yaml 3 dependency is replaced with the js-yaml 4 version above through an npm `overrides` entry. 0.25.2 declares zod as a direct dependency; 0.18.6 updated it to 4.6.7, with body-parser 2.4.0, fast-uri 3.1.9 and ip-address 10.7.4, to clear advisories published after 0.18.5. 0.20.0 moves the transitive `@hono/node-server` to 2.1.5 for GHSA-rmxm-3fg6-px4f. 0.23.0 moves the transitive `hono` to 4.13.16 and `@hono/node-server` to 2.1.6 for advisories published after 0.22.0 (GHSA-4m76-xfj5-7975, GHSA-h7mg-cq63-vhpq, GHSA-3gg2-335m-rxc6, GHSA-46wx-v44x-9hh2, GHSA-4h7h-rv7c-7m2v, GHSA-qv5m-9pm6-hqp3, GHSA-jpvv-r467-5p4w). 0.25.1 moves the transitive `cross-spawn` to 7.1.2 for GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh and GHSA-w3gc-668g-rf8f.
 <!-- dependency-audit:end -->

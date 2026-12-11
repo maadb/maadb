@@ -17,7 +17,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { successResponse, errorResponse } from '../response.js';
 import { resolveSessionId } from '../../instance/session.js';
 import type { InstanceCtx } from '../ctx.js';
-import { roleSatisfies, type Role } from '../roles.js';
+import type { Role } from '../roles.js';
+import { requireSessionAdmin } from '../admin-check.js';
 import { maadError } from '../../errors.js';
 import { tokenId as toTokenId } from '../../auth/types.js';
 import type { ProjectCap, IssueSpec, TokenRecord } from '../../auth/types.js';
@@ -32,18 +33,7 @@ const ROLE_ENUM = z.enum(['reader', 'writer', 'admin']);
  * since token ops affect the instance-wide registry).
  */
 function requireAdminEverywhere(ctx: InstanceCtx, sessionId: string): ReturnType<typeof errorResponse> | null {
-  const state = ctx.sessions.get(sessionId);
-  if (!state || state.mode === null) {
-    return errorResponse([maadError('SESSION_UNBOUND',
-      'Session is not bound. Call maad_use_project(s) before admin auth tools.')]);
-  }
-  for (const [projectName, role] of state.effectiveRoles) {
-    if (!roleSatisfies(role, 'admin')) {
-      return errorResponse([maadError('INSUFFICIENT_ROLE',
-        `admin auth tools require admin on every project in the session binding; session has "${role}" on "${projectName}".`)]);
-    }
-  }
-  return null;
+  return requireSessionAdmin(ctx, sessionId, 'admin auth tools', { wholeInstance: false });
 }
 
 function requireTokenStore(ctx: InstanceCtx): ReturnType<typeof errorResponse> | null {
