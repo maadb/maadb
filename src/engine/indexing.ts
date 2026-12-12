@@ -413,26 +413,44 @@ export async function indexFile(
     }
   }
 
-  // Bound body annotation extraction so a pathological annotation count can't
-  // build an unbounded object/relationship set. The doc still indexes (record
-  // + frontmatter + capped body) and stays findable.
-  const annoCap = maxDocAnnotations();
-  // 0.8.0 — request per-block text only when semantic indexing is on, so a
-  // non-semantic parse pays nothing for the extra slicing.
-  const parseOpts: ParseOptions = { includeBlockText: ctx.semanticEnabled };
-  if (annoCap > 0) parseOpts.maxAnnotations = annoCap;
+  const parseOpts = indexParseOptions(ctx);
   const parsed = opts?.raw !== undefined
     ? parseDocumentFromContent(opts.raw, absolutePath, ctx.registry.subtypeMap, parseOpts)
     : await parseDocument(absolutePath, ctx.registry.subtypeMap, parseOpts);
   if (!parsed.ok) return parsed;
+  return processParsed(ctx, parsed.value, parseOpts);
+}
 
-  if (parsed.value.annotationsTruncated) {
+/**
+ * Indexes content the caller just wrote and already size-checked, without
+ * reading it back. Synchronous, so callers can index many inside one batch.
+ */
+export function indexContent(ctx: EngineContext, absolutePath: FilePath, raw: string): Result<ExtractionResult> {
+  const parseOpts = indexParseOptions(ctx);
+  const parsed = parseDocumentFromContent(raw, absolutePath, ctx.registry.subtypeMap, parseOpts);
+  if (!parsed.ok) return parsed;
+  return processParsed(ctx, parsed.value, parseOpts);
+}
+
+function indexParseOptions(ctx: EngineContext): ParseOptions {
+  // 0.8.0 — request per-block text only when semantic indexing is on, so a
+  // non-semantic parse pays nothing for the extra slicing.
+  const parseOpts: ParseOptions = { includeBlockText: ctx.semanticEnabled };
+  // Bound body annotation extraction so a pathological annotation count can't
+  // build an unbounded object/relationship set. The doc still indexes (record
+  // + frontmatter + capped body) and stays findable.
+  const annoCap = maxDocAnnotations();
+  if (annoCap > 0) parseOpts.maxAnnotations = annoCap;
+  return parseOpts;
+}
+
+function processParsed(ctx: EngineContext, parsed: ParsedDocument, parseOpts: ParseOptions): Result<ExtractionResult> {
+  if (parsed.annotationsTruncated) {
     logger.degraded('engine', 'doc_body_truncated',
-      `indexed with body annotations capped at ${annoCap}; document record + frontmatter are complete, body objects are partial`,
-      { file: absolutePath as string, capAnnotations: annoCap });
+      `indexed with body annotations capped at ${parseOpts.maxAnnotations}; document record + frontmatter are complete, body objects are partial`,
+      { file: parsed.filePath as string, capAnnotations: parseOpts.maxAnnotations });
   }
-
-  return processDocument(ctx, parsed.value);
+  return processDocument(ctx, parsed);
 }
 
 export function processDocument(ctx: EngineContext, parsed: ParsedDocument): Result<ExtractionResult> {

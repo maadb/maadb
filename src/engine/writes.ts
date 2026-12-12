@@ -24,7 +24,7 @@ import { gitCommit } from './context.js';
 import type { CreateResult, UpdateResult, DeleteResult, BulkCreateInput, BulkUpdateInput, BulkResult, BulkVerification, BulkDeleteResult, PurgeSoftDeletedResult, CommitFailureDetail } from './types.js';
 import type { CommitOutcome } from '../git/index.js';
 import type { ValidationWarning } from '../types.js';
-import { checkDocSize, indexFile } from './indexing.js';
+import { checkDocSize, indexContent, indexFile } from './indexing.js';
 import { generateDocId, readFrontmatter, toCanonicalRelPath } from './helpers.js';
 import { atomicCreate, atomicWrite } from './journal.js';
 import { checkDocIdSafe } from './docid-safe.js';
@@ -593,13 +593,107 @@ export async function bulkDelete(
 
 // ---- Bulk operations ------------------------------------------------------
 
+/** Files a bulk create writes at once. */
+const BULK_WRITE_CONCURRENCY = 16;
+
+interface PlannedCreate {
+  index: number;
+  id: string;
+  docType: string;
+  filePath: string;
+  markdown: string;
+  warnings: ValidationWarning[];
+  journalId?: string | undefined;
+}
+
+/**
+ * Bulk create runs each stage once for the whole batch: every record is checked
+ * before any file is written, the files are written a few at a time, and the
+ * index takes them in one transaction. Each record keeps its own journal entry,
+ * so startup recovery finishes any that a crash interrupts.
+ */
 export async function bulkCreate(
   ctx: EngineContext,
   records: BulkCreateInput[],
 ): Promise<Result<BulkResult>> {
-  const succeeded: BulkResult['succeeded'] = [];
   const failed: BulkResult['failed'] = [];
-  const allFiles: string[] = [];
+  const planned = planBulkCreate(ctx, records, failed);
+
+  // One journal append for the batch, before any file exists.
+  const journalIds = ctx.journal.beginMany(planned.map(p => ({ op: 'create', docId: p.id, filePath: p.filePath })));
+  planned.forEach((p, k) => { p.journalId = journalIds[k]; });
+
+  const written: PlannedCreate[] = [];
+  const unwritten: string[] = [];
+  await forEachLimited(planned, BULK_WRITE_CONCURRENCY, async p => {
+    try {
+      await atomicCreate(p.filePath, p.markdown);
+      written.push(p);
+    } catch (e) {
+      unwritten.push(p.journalId!);
+      failed.push({ index: p.index, docId: p.id, error: isAlreadyExistsError(e)
+        ? `DUPLICATE_DOC_ID: Document "${p.id}" already exists on disk`
+        : `WRITE_ERROR: ${e instanceof Error ? e.message : String(e)}` });
+    }
+  });
+  written.sort((a, b) => a.index - b.index);
+  ctx.journal.completeMany(unwritten);
+  ctx.journal.advanceMany(written.map(p => p.journalId!), 'file_written');
+
+  const indexed = indexBulkCreates(ctx, written, failed);
+  ctx.journal.advanceMany(indexed.map(p => p.journalId!), 'indexed');
+
+  const succeeded: BulkResult['succeeded'] = indexed.map(p => {
+    const entry: BulkResult['succeeded'][number] = {
+      index: p.index,
+      docId: p.id,
+      docType: p.docType,
+      filePath: path.relative(ctx.projectRoot, p.filePath),
+      version: 1,
+    };
+    if (p.warnings.length > 0) entry.warnings = p.warnings;
+    return entry;
+  });
+  failed.sort((a, b) => a.index - b.index);
+
+  // Single git commit for all succeeded records
+  const first = succeeded[0];
+  let commitFailure: CommitFailureDetail | undefined;
+  let writeDurable = true;
+  if (first) {
+    const outcome = await gitCommit(ctx, {
+      action: 'create',
+      docId: toDocId(first.docId),
+      docType: first.docType as DocType,
+      detail: `bulk:${succeeded.length}`,
+      summary: `Bulk created ${succeeded.length} records`,
+      files: indexed.map(p => p.filePath),
+      changed: true,
+    });
+    if (outcome.status === 'failed') {
+      writeDurable = false;
+      commitFailure = { code: outcome.code, message: outcome.message, action: 'create' };
+    }
+  }
+
+  const verification = await verifyBulkResults(ctx, succeeded, records.map(r => ({ fields: r.fields, body: r.body })));
+  const warnings = aggregateBulkWarnings(succeeded);
+
+  const result: BulkResult = { succeeded, failed, totalRequested: records.length, verification, warnings, writeDurable };
+  if (commitFailure) result.commitFailure = commitFailure;
+  return ok(result);
+}
+
+/** Checks every record and builds its file, touching nothing on disk but folders. */
+function planBulkCreate(ctx: EngineContext, records: BulkCreateInput[], failed: BulkResult['failed']): PlannedCreate[] {
+  const planned: PlannedCreate[] = [];
+  // File names, folded where the file system ignores case, so two records of
+  // one batch can never race for the same file.
+  const caseFold = process.platform === 'win32' || process.platform === 'darwin';
+  const claimed = new Set<string>();
+  // A folder is checked once per call. The file inside it is then contained
+  // too: a safe docId has no separators and cannot be "." or "..".
+  const folders = new Map<string, string | null>();
 
   let i = -1;
   for (const rec of records) {
@@ -623,11 +717,11 @@ export async function bulkCreate(
     }
 
     // Lazy: explicit IDs and slugs skip the scan. Sequence IDs re-scan the
-    // complete prefix range per record (plus this batch's successes), exactly
-    // as createDocument does.
+    // complete prefix range per record (plus this batch's accepted records),
+    // exactly as createDocument does.
     const id = rec.docId ?? generateDocId(regType.idPrefix, rec.fields, seqPrefix => [
       ...ctx.backend.listDocIdsByPrefix(seqPrefix).map(existing => existing as string),
-      ...succeeded.map(s => s.docId),
+      ...planned.map(p => p.id),
     ]);
 
     // 0.7.6 — same boundary check as createDocument.
@@ -662,25 +756,19 @@ export async function bulkCreate(
 
     const markdown = generateDocument(frontmatter, schema, rec.body);
     const dirPath = path.join(ctx.projectRoot, regType.path);
-    if (!isWritePathContainedIn(dirPath, ctx.projectRoot)) {
-      failed.push({ index: i, docId: id, error: `PATH_OUTSIDE_PROJECT: write directory "${dirPath}" escapes the project root` });
-      continue;
+    let folderError = folders.get(dirPath);
+    if (folderError === undefined) {
+      folderError = prepareFolder(ctx, dirPath);
+      folders.set(dirPath, folderError);
     }
-    try {
-      if (!existsSync(dirPath)) mkdirSync(dirPath, { recursive: true });
-    } catch (error) {
-      failed.push({ index: i, docId: id, error: `WRITE_ERROR: ${error instanceof Error ? error.message : String(error)}` });
-      continue;
-    }
-    if (!isWritePathContainedIn(dirPath, ctx.projectRoot)) {
-      failed.push({ index: i, docId: id, error: `PATH_OUTSIDE_PROJECT: write directory "${dirPath}" escapes through a symbolic link` });
+    if (folderError !== null) {
+      failed.push({ index: i, docId: id, error: folderError });
       continue;
     }
     const fp = path.join(dirPath, `${id}.md`);
-
-    // 0.7.6 — defense-in-depth path containment.
-    if (!isWritePathContainedIn(fp, ctx.projectRoot)) {
-      failed.push({ index: i, docId: id, error: `PATH_OUTSIDE_PROJECT: resolved write path "${fp}" is outside project root` });
+    const key = caseFold ? fp.toLowerCase() : fp;
+    if (claimed.has(key)) {
+      failed.push({ index: i, docId: id, error: `DUPLICATE_DOC_ID: Document "${id}" already exists earlier in this batch` });
       continue;
     }
     if (existsSync(fp)) {
@@ -700,65 +788,64 @@ export async function bulkCreate(
       continue;
     }
 
-    const journalId = ctx.journal.begin('create', id, fp);
+    claimed.add(key);
+    planned.push({ index: i, id, docType: rec.docType, filePath: fp, markdown, warnings: validation.warnings });
+  }
+  return planned;
+}
+
+/** Returns an error message, or null once the folder exists inside the project. */
+function prepareFolder(ctx: EngineContext, dirPath: string): string | null {
+  if (!isWritePathContainedIn(dirPath, ctx.projectRoot)) {
+    return `PATH_OUTSIDE_PROJECT: write directory "${dirPath}" escapes the project root`;
+  }
+  try {
+    if (!existsSync(dirPath)) mkdirSync(dirPath, { recursive: true });
+  } catch (error) {
+    return `WRITE_ERROR: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (!isWritePathContainedIn(dirPath, ctx.projectRoot)) {
+    return `PATH_OUTSIDE_PROJECT: write directory "${dirPath}" escapes through a symbolic link`;
+  }
+  return null;
+}
+
+/**
+ * Indexes the written files in one transaction, each in its own savepoint so a
+ * failed record costs only itself. If the transaction cannot commit, none is
+ * indexed; their files stay journaled, and the next start indexes them.
+ */
+function indexBulkCreates(ctx: EngineContext, written: PlannedCreate[], failed: BulkResult['failed']): PlannedCreate[] {
+  if (written.length === 0) return [];
+  const indexed: PlannedCreate[] = [];
+  let batched = true;
+  try { ctx.backend.beginBatch(); } catch { batched = false; }
+  for (const p of written) {
     try {
-      await atomicCreate(fp, markdown);
+      const result = indexContent(ctx, toFilePath(p.filePath), p.markdown);
+      if (result.ok) indexed.push(p);
+      else failed.push({ index: p.index, docId: p.id, error: `Index failed: ${result.errors.map(e => e.message).join('; ')}` });
     } catch (e) {
-      ctx.journal.complete(journalId);
-      const error = isAlreadyExistsError(e)
-        ? `DUPLICATE_DOC_ID: Document "${id}" already exists on disk`
-        : `WRITE_ERROR: ${e instanceof Error ? e.message : String(e)}`;
-      failed.push({ index: i, docId: id, error });
-      continue;
-    }
-    ctx.journal.advance(journalId, 'file_written');
-
-    const indexResult = await indexFile(ctx, toFilePath(fp));
-    if (!indexResult.ok) {
-      failed.push({ index: i, docId: id, error: `Index failed: ${indexResult.errors.map(e => e.message).join('; ')}` });
-      continue;
-    }
-    ctx.journal.advance(journalId, 'indexed');
-
-    allFiles.push(fp);
-    const entry: BulkResult['succeeded'][number] = {
-      index: i,
-      docId: id,
-      docType: rec.docType,
-      filePath: path.relative(ctx.projectRoot, fp),
-      version: 1,
-    };
-    if (validation.warnings.length > 0) entry.warnings = validation.warnings;
-    succeeded.push(entry);
-  }
-
-  // Single git commit for all succeeded records
-  const first = succeeded[0];
-  let commitFailure: CommitFailureDetail | undefined;
-  let writeDurable = true;
-  if (first) {
-    const firstRec = records[first.index];
-    const outcome = await gitCommit(ctx, {
-      action: 'create',
-      docId: toDocId(first.docId),
-      docType: (firstRec?.docType ?? 'unknown') as DocType,
-      detail: `bulk:${succeeded.length}`,
-      summary: `Bulk created ${succeeded.length} records`,
-      files: allFiles,
-      changed: true,
-    });
-    if (outcome.status === 'failed') {
-      writeDurable = false;
-      commitFailure = { code: outcome.code, message: outcome.message, action: 'create' };
+      failed.push({ index: p.index, docId: p.id, error: `Index failed: ${e instanceof Error ? e.message : String(e)}` });
     }
   }
+  if (!batched) return indexed;
+  try {
+    ctx.backend.commitBatch();
+  } catch (e) {
+    const message = `Index failed: ${e instanceof Error ? e.message : String(e)}. The file was written and is indexed on the next start.`;
+    for (const p of indexed) failed.push({ index: p.index, docId: p.id, error: message });
+    return [];
+  }
+  return indexed;
+}
 
-  const verification = await verifyBulkResults(ctx, succeeded, records.map(r => ({ fields: r.fields, body: r.body })));
-  const warnings = aggregateBulkWarnings(succeeded);
-
-  const result: BulkResult = { succeeded, failed, totalRequested: records.length, verification, warnings, writeDurable };
-  if (commitFailure) result.commitFailure = commitFailure;
-  return ok(result);
+async function forEachLimited<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) await fn(items[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
 }
 
 export async function bulkUpdate(

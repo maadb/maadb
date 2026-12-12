@@ -223,18 +223,22 @@ export function parseCommitMessage(message: string): ParsedCommitMessage | null 
 
 // The list lives in the Git directory, which is inside the project and is never
 // part of the working tree. NUL separators keep any path literal.
-async function commitFromPathspecFile(git: SimpleGit, message: string, files: string[]): Promise<CommitResult> {
+async function withPathspecFile<T>(git: SimpleGit, files: string[], run: (listPath: string) => Promise<T>): Promise<T> {
   const gitDir = (await git.revparse(['--absolute-git-dir'])).trim();
   const listPath = path.join(gitDir, `maad-pathspec-${randomUUID()}`);
   await writeFile(listPath, files.join('\0'), { encoding: 'utf-8', flag: 'wx' });
   try {
-    return await git.env(buildGitEnv()).commit(message, [], {
-      '--pathspec-from-file': listPath,
-      '--pathspec-file-nul': null,
-    });
+    return await run(listPath);
   } finally {
     await rm(listPath, { force: true });
   }
+}
+
+function commitFromPathspecFile(git: SimpleGit, message: string, files: string[]): Promise<CommitResult> {
+  return withPathspecFile(git, files, listPath => git.env(buildGitEnv()).commit(message, [], {
+    '--pathspec-from-file': listPath,
+    '--pathspec-file-nul': null,
+  }));
 }
 
 // Whether any of the operation's paths has a staged change. Returns a failed
@@ -284,7 +288,8 @@ export async function autoCommit(
     // `--` keeps a path that starts with '-' from being read as an option.
     const chunks = pathspecChunks(opts.files);
     try {
-      for (const chunk of chunks) await git.add(['--verbose', '--', ...chunk]);
+      if (chunks.length === 1) await git.add(['--verbose', '--', ...opts.files]);
+      else await withPathspecFile(git, opts.files, list => git.raw(['add', '--verbose', `--pathspec-from-file=${list}`, '--pathspec-file-nul']));
     } catch (e) {
       return {
         status: 'failed',

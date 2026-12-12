@@ -272,17 +272,24 @@ export class OperationJournal {
   // Memory changes only after the change is on disk, so a failed write leaves
   // no unpersisted recovery state for a later operation or shutdown flush.
   private record(change: JournalChange): void {
+    this.recordMany([change]);
+  }
+
+  // Several changes in one append, each its own line, so replay reads them like
+  // separate records and keeps every whole line of a cut-off append.
+  private recordMany(changes: JournalChange[]): void {
+    if (changes.length === 0) return;
     if (this.needsSnapshot) this.writeSnapshot();
-    const line = `${JSON.stringify({ seq: this.seq + 1, ...change })}\n`;
+    const text = changes.map((change, k) => `${JSON.stringify({ seq: this.seq + 1 + k, ...change })}\n`).join('');
     try {
-      retrySharing(() => appendFileSync(this.logPath, line, 'utf-8'), SHARING_RETRIES);
+      retrySharing(() => appendFileSync(this.logPath, text, 'utf-8'), SHARING_RETRIES);
     } catch (error) {
       this.needsSnapshot = true;
       throw error;
     }
-    this.seq += 1;
-    this.logBytes += Buffer.byteLength(line);
-    this.apply(change);
+    this.seq += changes.length;
+    this.logBytes += Buffer.byteLength(text);
+    for (const change of changes) this.apply(change);
     if (this.logBytes >= this.compactAt || (this.entries.size === 0 && this.logBytes >= COMPACT_IDLE_BYTES)) {
       this.compact();
     }
@@ -317,21 +324,32 @@ export class OperationJournal {
   }
 
   begin(op: JournalEntry['op'], docId: string, filePath: string, tempPath?: string): string {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    this.record({ kind: 'begin', entry: {
-      id,
+    return this.beginMany([{ op, docId, filePath, tempPath }])[0]!;
+  }
+
+  /** Starts several entries with one append. Returns their ids in order. */
+  beginMany(ops: Array<{ op: JournalEntry['op']; docId: string; filePath: string; tempPath?: string | undefined }>): string[] {
+    const timestamp = new Date().toISOString();
+    const entries: JournalEntry[] = ops.map(({ op, docId, filePath, tempPath }) => ({
+      id: `${Date.now()}-${randomUUID().slice(0, 8)}`,
       op,
       docId,
       filePath,
       tempPath,
-      timestamp: new Date().toISOString(),
+      timestamp,
       status: 'pending',
-    } });
-    return id;
+    }));
+    this.recordMany(entries.map(entry => ({ kind: 'begin', entry })));
+    return entries.map(entry => entry.id);
   }
 
   advance(id: string, status: JournalEntry['status']): void {
-    if (this.entries.has(id)) this.record({ kind: 'patch', ids: [id], patch: { status } });
+    this.advanceMany([id], status);
+  }
+
+  advanceMany(ids: string[], status: JournalEntry['status']): void {
+    const known = ids.filter(id => this.entries.has(id));
+    if (known.length > 0) this.record({ kind: 'patch', ids: known, patch: { status } });
   }
 
   setFiles(id: string, files: string[]): void {
