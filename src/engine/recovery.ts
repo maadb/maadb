@@ -6,7 +6,7 @@
 // Repaired entries advance to `indexed`, which hands them to history recovery.
 // ============================================================================
 
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { docId, filePath as toFilePath } from '../types.js';
 import type { EngineContext } from './context.js';
@@ -23,7 +23,9 @@ type Outcome =
 
 export async function recoverInterruptedWrites(ctx: EngineContext): Promise<string[]> {
   const actions: string[] = [];
-  for (const entry of ctx.journal.getUnindexed()) {
+  const unindexed = ctx.journal.getUnindexed();
+  removeTempFiles(ctx, unindexed);
+  for (const entry of unindexed) {
     let outcome: Outcome;
     try {
       outcome = await recoverEntry(ctx, entry);
@@ -41,6 +43,28 @@ export async function recoverInterruptedWrites(ctx: EngineContext): Promise<stri
     }
   }
   return actions;
+}
+
+// A write stopped mid-publish can leave its temporary copy beside the target.
+// Each is named after the target, so only the files of these entries match.
+function removeTempFiles(ctx: EngineContext, entries: JournalEntry[]): void {
+  const byDir = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    if (!isWritePathContainedIn(entry.filePath, ctx.projectRoot)) continue;
+    const dir = path.dirname(entry.filePath);
+    const names = byDir.get(dir) ?? new Set<string>();
+    names.add(`${path.basename(entry.filePath)}.maad-tmp-`);
+    byDir.set(dir, names);
+  }
+  for (const [dir, prefixes] of byDir) {
+    let names: string[];
+    try { names = readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      const cut = name.indexOf('.maad-tmp-');
+      if (cut < 0 || !prefixes.has(name.slice(0, cut + '.maad-tmp-'.length))) continue;
+      try { rmSync(path.join(dir, name), { force: true }); } catch { /* the next start tries again */ }
+    }
+  }
 }
 
 async function recoverEntry(ctx: EngineContext, entry: JournalEntry): Promise<Outcome> {

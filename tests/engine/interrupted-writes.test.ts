@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, u
 import { MaadEngine } from '../../src/engine.js';
 import { OperationJournal, type JournalEntry } from '../../src/engine/journal.js';
 import { docId, docType } from '../../src/types.js';
+import { SqliteBackend } from '../../src/backend/sqlite/index.js';
 
 const ROOT = path.resolve(__dirname, '../fixtures/_temp-interrupted-writes');
 const NOTES = path.join(ROOT, 'notes');
@@ -224,5 +225,69 @@ describe('a record over the size cap is refused before it is written', () => {
   it('is off when the cap is 0', async () => {
     process.env['MAAD_MAX_DOC_BYTES'] = '0';
     expect((await engine.updateDocument(docId('note-a'), undefined, big)).ok).toBe(true);
+  });
+});
+
+describe('bulk create', () => {
+  const notes = (n: number, from = 0) => Array.from({ length: n }, (_, k) =>
+    ({ docType: 'note', docId: `note-n${from + k}`, fields: { title: `T${from + k}` } }));
+
+  it('returns results in input order', async () => {
+    const result = await engine.bulkCreate([...notes(40), { docType: 'note', docId: 'note-a', fields: { title: 'Taken' } }]);
+    if (!result.ok) throw new Error('bulk failed');
+    expect(result.value.succeeded.map(s => s.index)).toEqual([...Array(40).keys()]);
+    expect(result.value.failed).toMatchObject([{ index: 40, docId: 'note-a' }]);
+    expect((await titles()).length).toBe(41);
+    await engine.close();
+    expect(openEntries()).toBe(0);
+  });
+
+  it.runIf(process.platform === 'win32' || process.platform === 'darwin')('refuses two ids that name one file', async () => {
+    const result = await engine.bulkCreate([
+      { docType: 'note', docId: 'note-Case', fields: { title: 'One' } },
+      { docType: 'note', docId: 'note-case', fields: { title: 'Two' } },
+    ]);
+    if (!result.ok) throw new Error('bulk failed');
+    expect(result.value.succeeded).toMatchObject([{ docId: 'note-Case' }]);
+    expect(result.value.failed[0]!.error).toContain('already exists earlier in this batch');
+  });
+
+  it('indexes at the next start when the index cannot commit', async () => {
+    const commit = vi.spyOn(SqliteBackend.prototype, 'commitBatch').mockImplementationOnce(function (this: SqliteBackend) {
+      // Roll back what the batch indexed, as a failed COMMIT does.
+      (this as unknown as { db: { exec(sql: string): void } }).db.exec('ROLLBACK');
+      throw new Error('disk I/O error');
+    });
+    const result = await engine.bulkCreate(notes(3));
+    commit.mockRestore();
+    if (!result.ok) throw new Error('bulk failed');
+    expect(result.value.succeeded).toEqual([]);
+    expect(result.value.failed.map(f => f.error)).toEqual(Array(3).fill(expect.stringContaining('indexed on the next start')));
+    await engine.close();
+    await start();
+    expect(await titles()).toEqual(['Old', 'T0', 'T1', 'T2']);
+    await engine.close();
+    expect(openEntries()).toBe(0);
+  });
+
+  it('removes the temporary copy a stopped create leaves', async () => {
+    const file = path.join(NOTES, 'note-b.md');
+    const temp = `${file}.maad-tmp-1-abc`;
+    const other = path.join(NOTES, 'note-c.md.maad-tmp-1-abc');
+    await interrupt('create', 'note-b', file, () => { writeFileSync(temp, text('note-b', 'Half')); writeFileSync(other, 'not ours'); });
+    await start();
+    expect(existsSync(temp)).toBe(false);
+    expect(existsSync(other)).toBe(true);
+    expect(await titles()).toEqual(['Old']);
+  });
+
+  it('keeps every whole entry of a cut-off journal append', async () => {
+    await engine.close();
+    const journal = new OperationJournal(path.join(ROOT, '_backend'));
+    journal.beginMany(['note-x', 'note-y'].map(id => ({ op: 'create' as const, docId: id, filePath: path.join(NOTES, `${id}.md`) })));
+    const log = path.join(ROOT, '_backend', 'journal.log');
+    const text = readFileSync(log, 'utf-8');
+    writeFileSync(log, text.slice(0, text.length - 20));
+    expect(new OperationJournal(path.join(ROOT, '_backend')).getPending().map(e => e.docId)).toEqual(['note-x']);
   });
 });
