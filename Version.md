@@ -1,10 +1,16 @@
 ---
 enabled: true
-current: 0.25.2
+current: 0.26.0
 dev_flow: formal
 ---
 
 # Version History
+
+## 0.26.0 - 2026-12-17
+
+Faster `maad_bulk_create`. A batch is now checked in full before anything is written, then its files are written together, indexed in one transaction, journaled in grouped entries and committed once. The response shape is unchanged and results stay in input order. Two records in one batch that name the same document now fail with `DUPLICATE_DOC_ID` ("already exists earlier in this batch"). If the index step fails after the files are written, those records are reported as failed and indexed on the next start. Startup also removes leftover temporary files from interrupted writes.
+
+Moves the transitive `semver` to 7.8.6 and the development-only `vite` to 8.4.4. No database schema changes.
 
 ## 0.25.2 - 2026-12-11
 

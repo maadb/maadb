@@ -5,7 +5,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "--package=@maadb/core@0.25.2",
+        "--package=@maadb/core@0.26.0",
         "maad",
         "serve",
         "--project",
