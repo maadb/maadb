@@ -178,18 +178,22 @@ export interface CollectedMarkdownFiles {
    * vanished from the scan and the stale-row sweep pruned its index row.
    */
   usedFallback: boolean;
+  /** soft-deleted `_deleted_*.md` files, for the retired ID list. */
+  deletedFiles: string[];
 }
 
 export async function collectMarkdownFiles(dirPath: string): Promise<CollectedMarkdownFiles> {
   const files: string[] = [];
+  const deletedFiles: string[] = [];
   try {
     for await (const entry of glob('**/*.md', { cwd: dirPath })) {
       const basename = path.basename(entry as string);
-      if (basename.startsWith('_deleted_')) continue;
-      files.push(path.join(dirPath, entry as string));
+      (basename.startsWith('_deleted_') ? deletedFiles : files).push(path.join(dirPath, entry as string));
     }
-    return { files, usedFallback: false };
+    return { files, usedFallback: false, deletedFiles };
   } catch {
+    files.length = 0;
+    deletedFiles.length = 0;
     // Recursive manual walk — must match glob('**/*.md') coverage. The
     // pre-0.8.1 fallback read only the top directory, which silently dropped
     // every nested doc from the scan.
@@ -199,12 +203,12 @@ export async function collectMarkdownFiles(dirPath: string): Promise<CollectedMa
       for (const entry of entries) {
         if (entry.isDirectory()) {
           await walk(path.join(dir, entry.name));
-        } else if (entry.isFile() && entry.name.endsWith('.md') && !entry.name.startsWith('_deleted_')) {
-          files.push(path.join(dir, entry.name));
+        } else if (entry.isFile() && entry.name.endsWith('.md')) {
+          (entry.name.startsWith('_deleted_') ? deletedFiles : files).push(path.join(dir, entry.name));
         }
       }
     };
     await walk(dirPath);
-    return { files, usedFallback: true };
+    return { files, usedFallback: true, deletedFiles };
   }
 }

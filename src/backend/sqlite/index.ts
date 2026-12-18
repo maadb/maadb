@@ -961,6 +961,11 @@ export class SqliteBackend implements MaadBackend {
     return rows.map(rowToDocument);
   }
 
+  listSoftDeletedIds(): Array<{ docId: string; docType: string }> {
+    return (this.db.prepare('SELECT doc_id, doc_type FROM documents WHERE deleted = 1').all() as Array<{ doc_id: string; doc_type: string }>)
+      .map(row => ({ docId: row.doc_id, docType: row.doc_type }));
+  }
+
   // 0.7.4 — engine_meta key/value access. Used by indexAll for
   // per-type schema-index fingerprints; namespace keys with `<topic>:<id>`.
   getMeta(key: string): string | null {

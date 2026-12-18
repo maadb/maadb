@@ -9,6 +9,7 @@ import type { CommitIdentity } from '../git/commit.js';
 import type { OperationJournal } from './journal.js';
 import type { EmbeddingProvider } from './semantic/types.js';
 import type { HistoryRuntime } from '../history/types.js';
+import type { RetiredIds } from './retired-ids.js';
 import { logger } from './logger.js';
 import { logCommitFailure } from '../logging.js';
 
@@ -46,6 +47,8 @@ export interface EngineContext {
   backend: MaadBackend;
   gitLayer: GitLayer | null;
   journal: OperationJournal;
+  /** doc_ids of deleted records, never issued again. */
+  retiredIds: RetiredIds;
   readOnly: boolean;
   commitFailures: CommitFailureTracker;
   /** Present once the history runtime has been installed for this engine. */

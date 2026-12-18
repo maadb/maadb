@@ -122,6 +122,8 @@ export interface MaadBackend {
    * cemetery; pass a value above the actual count to get everything.
    */
   findSoftDeletedBefore(olderThanIso: string, limit: number): DocumentRecord[];
+  /** Every soft-deleted row's id and type, for the retired ID list. */
+  listSoftDeletedIds(): Array<{ docId: string; docType: string }>;
 
   /**
    * 0.7.10 P5b — return broken-ref rows for the integrity sweep.
