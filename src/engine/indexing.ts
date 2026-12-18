@@ -31,6 +31,7 @@ import type { EngineContext } from './context.js';
 import type { IndexResult } from './types.js';
 import type { BlockTextInput } from './semantic/types.js';
 import { collectMarkdownFiles, computeNumericValue, toCanonicalRelPath } from './helpers.js';
+import { deletedFileEntries, type RetiredEntry } from './retired-ids.js';
 
 // 0.7.4 — Per-type schema fingerprint covering the indexed
 // field set. When a schema edit flips a field's `index: false → true` (or
@@ -163,6 +164,8 @@ async function scanAndIndex(ctx: EngineContext, batch: IndexBatch, opts?: { forc
   const filesOnDisk = new Set<string>();
   const byteCap = maxDocBytes();
   const docCountByType = ctx.backend.getStats().documentCountByType;
+  // 0.26.1 — IDs to add to the retired list once the scan is done.
+  const toRetire: RetiredEntry[] = [];
 
   for (const [typeName, regType] of ctx.registry.types) {
     const isTypeDirty = dirtyTypes.has(typeName as string);
@@ -182,6 +185,9 @@ async function scanAndIndex(ctx: EngineContext, batch: IndexBatch, opts?: { forc
     }
 
     const collected = await collectMarkdownFiles(dirPath);
+    if (collected.deletedFiles.length > 0) {
+      toRetire.push(...deletedFileEntries(ctx.retiredIds, collected.deletedFiles, typeName as string));
+    }
     if (collected.usedFallback) {
       warnings.push(
         `glob scan failed under "${regType.path}" — recursive readdir fallback used; ` +
@@ -278,8 +284,16 @@ async function scanAndIndex(ctx: EngineContext, batch: IndexBatch, opts?: { forc
       keptByType.set(doc.docType as string, (keptByType.get(doc.docType as string) ?? 0) + 1);
       continue;
     }
+    toRetire.push({ docId: doc.docId as string, docType: doc.docType as string, reason: 'file_removed' });
     ctx.backend.removeDocument(doc.docId);
     pruned++;
+  }
+  if (toRetire.length > 0 && !ctx.readOnly) {
+    try {
+      ctx.retiredIds.retire(toRetire);
+    } catch (error) {
+      warnings.push(`could not update the retired ID list: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   for (const [typeName, count] of keptByType) {
     const regPath = ctx.registry.types.get(toDocType(typeName))?.path ?? '(unregistered)';
@@ -552,6 +566,14 @@ export function processDocument(ctx: EngineContext, parsed: ParsedDocument): Res
     logger.info('engine', 'doc_id_changed_in_place',
       `doc_id at "${relativePath}" changed from "${existingByPath.docId as string}" to "${bound.docId as string}"; superseded index row removed`,
       { filePath: relativePath, oldDocId: existingByPath.docId as string, newDocId: bound.docId as string });
+    if (!ctx.readOnly) {
+      try {
+        ctx.retiredIds.retire([{ docId: existingByPath.docId as string, docType: existingByPath.docType as string, reason: 'doc_id_changed' }]);
+      } catch (error) {
+        logger.degraded('engine', 'retired_ids_write_failed',
+          `could not retire "${existingByPath.docId as string}": ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     ctx.backend.removeDocument(existingByPath.docId);
   }
   // Only bump version when file content actually changed — reindex of unchanged files preserves version

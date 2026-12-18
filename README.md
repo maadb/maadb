@@ -386,6 +386,7 @@ A MAADb project is a directory. `maad init <dir>` scaffolds the structure:
 my-project/
   _registry/                      # Type definitions (YAML)
     object_types.yaml
+    retired_ids.jsonl             # IDs of deleted records, never issued again — engine-managed, keep it
   _schema/                        # Field schemas per type (YAML)
     case.v1.yaml
   _backend/                       # SQLite index — gitignored, rebuildable

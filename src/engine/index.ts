@@ -66,6 +66,7 @@ import * as maintenance from './maintenance.js';
 import * as repairs from './repairs.js';
 import * as auditOps from './audit.js';
 import * as semanticSearchOps from './semantic/search.js';
+import { RetiredIds } from './retired-ids.js';
 
 // Re-export all result types
 export type {
@@ -199,6 +200,7 @@ export class MaadEngine {
   private backend!: MaadBackend;
   private gitLayer: GitLayer | null = null;
   private journal!: OperationJournal;
+  private retiredIds!: RetiredIds;
   private historyRuntime: HistoryController | null = null;
   private commitFailures: CommitFailureTracker = newCommitFailureTracker();
   // 0.7.0 — pending commit identity set per-operation by the MCP `withEngine`
@@ -452,6 +454,21 @@ export class MaadEngine {
       return singleErr('BACKEND_ERROR', `Operation journal recovery failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
+    // 0.26.1 — deleted records' IDs. Tombstones from before this list existed
+    // are added once, so a later rebuild or purge keeps their reservation.
+    try {
+      this.retiredIds = new RetiredIds(this.projectRoot);
+      if (!this._readOnly) {
+        const tombstones = this.backend.findSoftDeletedBefore('9999-12-31T23:59:59.999Z', Number.MAX_SAFE_INTEGER);
+        this.retiredIds.retire(tombstones.map(doc => ({
+          docId: doc.docId as string, docType: doc.docType as string, reason: 'tombstone' as const,
+        })));
+      }
+    } catch (error) {
+      await this.disposeResources();
+      return singleErr('BACKEND_ERROR', `Cannot read the retired ID list: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
     this.gitLayer = new GitLayer(this.projectRoot);
     if (await this.gitLayer.isRepo()) {
       // Git is available — check for stale index.lock from a crashed prior process.
@@ -587,6 +604,7 @@ export class MaadEngine {
       this.backend = replacement.backend;
       this.gitLayer = replacement.gitLayer;
       this.journal = replacement.journal;
+      this.retiredIds = replacement.retiredIds;
       this.historyRuntime = replacement.historyRuntime;
       this.historyRuntime?.bindSerializer((op, fn) => this.runExclusive(op, fn));
       this.startupRecovery = replacement.startupRecovery;
@@ -841,6 +859,7 @@ export class MaadEngine {
       backend: this.backend,
       gitLayer: this.gitLayer,
       journal: this.journal,
+      retiredIds: this.retiredIds,
       readOnly: this._readOnly,
       commitFailures: this.commitFailures,
       ...(this.historyRuntime !== null ? { history: this.historyRuntime as HistoryRuntime } : {}),

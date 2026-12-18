@@ -35,6 +35,10 @@ function isAlreadyExistsError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && 'code' in error && error.code === 'EEXIST';
 }
 
+function retiredMessage(id: string): string {
+  return `Document "${id}" was deleted earlier; its ID is retired and cannot be reused. Pass a different docId.`;
+}
+
 export function prepareCreateDocument(
   ctx: EngineContext,
   dt: DocType,
@@ -56,8 +60,10 @@ export function prepareCreateDocument(
   // doc_types sharing the prefix and soft-deleted tombstones included — so no
   // retired or foreign ID is reissued. Explicit IDs and usable name/title
   // slugs never consult it.
-  const id = customDocId ?? generateDocId(regType.idPrefix, fields,
-    seqPrefix => ctx.backend.listDocIdsByPrefix(seqPrefix).map(existing => existing as string));
+  const id = customDocId ?? generateDocId(regType.idPrefix, fields, seqPrefix => [
+    ...ctx.backend.listDocIdsByPrefix(seqPrefix).map(existing => existing as string),
+    ...ctx.retiredIds.withPrefix(seqPrefix),
+  ]);
 
   // 0.7.6 — reject hostile docIds at the boundary. Only
   // customDocId can carry attacker-controlled content; auto-generated IDs are
@@ -80,6 +86,7 @@ export function prepareCreateDocument(
       ? `Document "${id}" already exists as a soft-deleted record`
       : `Document "${id}" already exists`);
   }
+  if (ctx.retiredIds.has(id)) return singleErr('DUPLICATE_DOC_ID', retiredMessage(id));
 
   const frontmatter: Record<string, unknown> = {
     ...fields,
@@ -435,6 +442,16 @@ export async function deleteDocument(
     return singleErr(identityViolation.code, identityViolation.message);
   }
 
+  // Retire the ID before the file moves: a crash in between leaves the record
+  // live with its ID reserved, never deleted with its ID free.
+  try {
+    ctx.retiredIds.retire([{ docId: id as string, docType: doc.docType as string, reason: 'deleted' }]);
+  } catch (error) {
+    return singleErr('DELETE_ERROR',
+      `Cannot record the retired ID for "${id as string}": ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const retiredFiles = ctx.retiredIds.commitPaths();
+
   const journalId = ctx.journal.begin('delete', id as string, absPath);
   ctx.journal.setFiles(journalId, mode === 'soft'
     ? [absPath, path.join(path.dirname(absPath), `_deleted_${path.basename(absPath)}`)]
@@ -479,7 +496,7 @@ export async function deleteDocument(
         docType: doc.docType,
         detail: 'hard',
         summary: `Hard deleted ${id as string}`,
-        files: [absPath],
+        files: [absPath, ...retiredFiles],
         changed: true,
       });
     } else {
@@ -490,7 +507,7 @@ export async function deleteDocument(
         docType: doc.docType,
         detail: 'soft',
         summary: `Soft deleted ${id as string}`,
-        files: [absPath, deletedPath],
+        files: [absPath, deletedPath, ...retiredFiles],
         changed: true,
       });
     }
@@ -564,6 +581,7 @@ export async function bulkDelete(
 
   let commitFailure: CommitFailureDetail | undefined;
   let writeDurable = true;
+  allFiles.push(...ctx.retiredIds.commitPaths());
   const first = succeeded[0];
   if (first) {
     const outcome = await gitCommit(ctx, {
@@ -721,6 +739,7 @@ function planBulkCreate(ctx: EngineContext, records: BulkCreateInput[], failed: 
     // exactly as createDocument does.
     const id = rec.docId ?? generateDocId(regType.idPrefix, rec.fields, seqPrefix => [
       ...ctx.backend.listDocIdsByPrefix(seqPrefix).map(existing => existing as string),
+      ...ctx.retiredIds.withPrefix(seqPrefix),
       ...planned.map(p => p.id),
     ]);
 
@@ -737,6 +756,10 @@ function planBulkCreate(ctx: EngineContext, records: BulkCreateInput[], failed: 
         ? `Document "${id}" already exists as a soft-deleted record`
         : `Document "${id}" already exists`;
       failed.push({ index: i, docId: id, error });
+      continue;
+    }
+    if (ctx.retiredIds.has(id)) {
+      failed.push({ index: i, docId: id, error: `DUPLICATE_DOC_ID: ${retiredMessage(id)}` });
       continue;
     }
 
@@ -1125,6 +1148,17 @@ export async function purgeSoftDeleted(
       });
       continue;
     }
+    // Normally retired at soft delete already; tombstones from older releases
+    // are covered at startup, and this catches anything left.
+    try {
+      ctx.retiredIds.retire([{ docId: doc.docId as string, docType: doc.docType as string, reason: 'purged' }]);
+    } catch (e) {
+      failed.push({
+        docId: doc.docId as string,
+        error: `Cannot record the retired ID: ${e instanceof Error ? e.message : String(e)}`,
+      });
+      continue;
+    }
     const journalId = ctx.journal.begin('delete', doc.docId as string, absPath);
     ctx.journal.setFiles(journalId, [absPath]);
     try {
@@ -1160,6 +1194,7 @@ export async function purgeSoftDeleted(
     allFiles.push(absPath);
   }
 
+  allFiles.push(...ctx.retiredIds.commitPaths());
   let commitFailure: CommitFailureDetail | undefined;
   let writeDurable = true;
   const first = purged[0];
