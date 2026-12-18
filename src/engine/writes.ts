@@ -86,7 +86,7 @@ export function prepareCreateDocument(
       ? `Document "${id}" already exists as a soft-deleted record`
       : `Document "${id}" already exists`);
   }
-  if (ctx.retiredIds.has(id)) return singleErr('DUPLICATE_DOC_ID', retiredMessage(id));
+  if (ctx.retiredIds.has(id)) return singleErr('DUPLICATE_DOC_ID', retiredMessage(id), undefined, { reason: 'retired' });
 
   const frontmatter: Record<string, unknown> = {
     ...fields,

@@ -454,19 +454,22 @@ export class MaadEngine {
       return singleErr('BACKEND_ERROR', `Operation journal recovery failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    // 0.26.1 — deleted records' IDs. Tombstones from before this list existed
-    // are added once, so a later rebuild or purge keeps their reservation.
+    // Deleted records' IDs, never issued again.
     try {
       this.retiredIds = new RetiredIds(this.projectRoot);
-      if (!this._readOnly) {
-        const tombstones = this.backend.findSoftDeletedBefore('9999-12-31T23:59:59.999Z', Number.MAX_SAFE_INTEGER);
-        this.retiredIds.retire(tombstones.map(doc => ({
-          docId: doc.docId as string, docType: doc.docType as string, reason: 'tombstone' as const,
-        })));
-      }
     } catch (error) {
       await this.disposeResources();
       return singleErr('BACKEND_ERROR', `Cannot read the retired ID list: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    // Tombstones from before the list existed are added, so a later rebuild or
+    // purge keeps their reservation. A list that cannot be written here is
+    // reported, not fatal: the tombstones still reserve the IDs meanwhile.
+    if (!this._readOnly) {
+      try {
+        this.retiredIds.retire(this.backend.listSoftDeletedIds().map(row => ({ ...row, reason: 'tombstone' as const })));
+      } catch (error) {
+        this.startupRecovery.push(`retired_ids_not_updated: ${error instanceof Error ? error.message : String(error)}`);
+      }
     }
 
     this.gitLayer = new GitLayer(this.projectRoot);

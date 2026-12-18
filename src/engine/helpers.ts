@@ -178,7 +178,7 @@ export interface CollectedMarkdownFiles {
    * vanished from the scan and the stale-row sweep pruned its index row.
    */
   usedFallback: boolean;
-  /** 0.26.1 — soft-deleted `_deleted_*.md` files, for the retired ID list. */
+  /** soft-deleted `_deleted_*.md` files, for the retired ID list. */
   deletedFiles: string[];
 }
 

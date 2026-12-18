@@ -47,7 +47,7 @@ export interface EngineContext {
   backend: MaadBackend;
   gitLayer: GitLayer | null;
   journal: OperationJournal;
-  /** 0.26.1 — doc_ids of deleted records, never issued again. */
+  /** doc_ids of deleted records, never issued again. */
   retiredIds: RetiredIds;
   readOnly: boolean;
   commitFailures: CommitFailureTracker;

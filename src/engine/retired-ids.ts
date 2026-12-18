@@ -1,5 +1,5 @@
 // ============================================================================
-// Retired document IDs (0.26.1)
+// Retired document IDs
 //
 // Once a record is deleted, its doc_id is never issued again: references that
 // still name it must not start pointing at a new record. The index tombstone

@@ -164,7 +164,7 @@ async function scanAndIndex(ctx: EngineContext, batch: IndexBatch, opts?: { forc
   const filesOnDisk = new Set<string>();
   const byteCap = maxDocBytes();
   const docCountByType = ctx.backend.getStats().documentCountByType;
-  // 0.26.1 — IDs to add to the retired list once the scan is done.
+  // IDs to add to the retired list once the scan is done.
   const toRetire: RetiredEntry[] = [];
 
   for (const [typeName, regType] of ctx.registry.types) {
@@ -185,7 +185,7 @@ async function scanAndIndex(ctx: EngineContext, batch: IndexBatch, opts?: { forc
     }
 
     const collected = await collectMarkdownFiles(dirPath);
-    if (collected.deletedFiles.length > 0) {
+    if (collected.deletedFiles.length > 0 && !ctx.readOnly) {
       toRetire.push(...deletedFileEntries(ctx.retiredIds, collected.deletedFiles, typeName as string));
     }
     if (collected.usedFallback) {

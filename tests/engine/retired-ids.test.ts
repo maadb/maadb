@@ -70,6 +70,7 @@ describe('retired doc IDs', () => {
     if (!again.ok) {
       expect(again.errors[0]!.code).toBe('DUPLICATE_DOC_ID');
       expect(again.errors[0]!.message).toContain('retired');
+      expect(again.errors[0]!.details).toMatchObject({ reason: 'retired' });
     }
     expect(clientNameOfCase('Old case')).toBeUndefined();
   });
